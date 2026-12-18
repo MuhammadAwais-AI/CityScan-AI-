@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import threading
@@ -402,10 +403,12 @@ class YOLODetector(BaseDetector):
         model_loader: ModelLoader | None = None,
         model_profile: str = "cleanliness_custom",
         allow_missing_file_for_pretrained: bool = False,
+        imgsz: int = 640,
     ) -> None:
         self._model_path = Path(model_path)
         self._model_profile = model_profile
         self._allow_missing_file = allow_missing_file_for_pretrained
+        self._imgsz = max(160, int(imgsz))
         self._device = resolve_compute_device(device)
         self._conf = float(confidence_threshold)
         self._iou = float(iou_threshold)
@@ -478,6 +481,7 @@ class YOLODetector(BaseDetector):
                 "model_profile": self._model_profile,
                 "is_cleanliness_specialized": is_specialized,
                 "device": self._device,
+                "imgsz": self._imgsz,
                 "confidence_threshold": self._conf,
                 "iou_threshold": self._iou,
                 "supported_categories": sorted(set(self._class_mapping.values())),
@@ -542,16 +546,27 @@ class YOLODetector(BaseDetector):
             return [[] for _ in frame_packets]
 
         sources = [pkt.frame for pkt in frame_packets]
+        predict_kwargs: dict[str, Any] = {
+            "source": sources if len(sources) > 1 else sources[0],
+            "conf": self._conf,
+            "iou": self._iou,
+            "device": self._device,
+            "verbose": False,
+        }
+        try:
+            sig = inspect.signature(self._model.predict)
+            accepts_imgsz = "imgsz" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+            if accepts_imgsz:
+                predict_kwargs["imgsz"] = self._imgsz
+        except (TypeError, ValueError):
+            predict_kwargs["imgsz"] = self._imgsz
+
         t0 = time.perf_counter()
         try:
             with self._lock:
-                results = self._model.predict(
-                    source=sources if len(sources) > 1 else sources[0],
-                    conf=self._conf,
-                    iou=self._iou,
-                    device=self._device,
-                    verbose=False,
-                )
+                results = self._model.predict(**predict_kwargs)
                 elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                 self._inference_calls += len(frame_packets)
                 self._last_inference_ms = elapsed_ms
@@ -640,6 +655,7 @@ def create_detector(
                 model_loader=model_loader,
                 model_profile="coco_general",
                 allow_missing_file_for_pretrained=True,
+                imgsz=settings.yolo_imgsz,
             )
             if coco_det.is_ready:
                 logger.warning(
@@ -662,7 +678,97 @@ def create_detector(
         category_thresholds=category_thresholds,
         model_loader=model_loader,
         model_profile=settings.yolo_model_profile,
+        imgsz=settings.yolo_imgsz,
     )
     if not detector.is_ready:
         return UnconfiguredModelDetector(model_path, reason=detector.load_error)
     return detector
+
+
+_CLEANLINESS_KEYWORDS = {
+    "litter",
+    "street_litter",
+    "garbage",
+    "garbage_pile",
+    "garbage_accumulation",
+    "overflowing_bin",
+    "overflowing_dustbin",
+    "pothole",
+    "road_crack",
+    "road_damage",
+    "waterlogging",
+    "waste",
+}
+
+
+def discover_models(
+    *,
+    models_dir: str | Path = "./models",
+    configured_model_path: str | Path | None = None,
+    device: str = "cpu",
+    inspect_weights: bool = True,
+) -> dict[str, Any]:
+    """Scan local model directories for .pt, .onnx, and .engine files and inspect compatibility."""
+    search_root = Path(models_dir)
+    candidates: list[Path] = []
+    if search_root.is_dir():
+        for ext in ("*.pt", "*.onnx", "*.engine"):
+            candidates.extend(sorted(search_root.rglob(ext)))
+
+    cfg_path = Path(configured_model_path) if configured_model_path else None
+    if cfg_path and cfg_path.is_file() and cfg_path.resolve() not in {c.resolve() for c in candidates}:
+        candidates.append(cfg_path)
+
+    caps = get_hardware_capabilities()
+    resolved_dev = resolve_compute_device(device)
+    discovered: list[dict[str, Any]] = []
+
+    for path in candidates:
+        entry: dict[str, Any] = {
+            "filename": path.name,
+            "path": str(path),
+            "format": path.suffix.lstrip(".").lower(),
+            "size_mb": round(path.stat().st_size / (1024 * 1024), 2),
+            "compatible": False,
+            "status": "discovered",
+            "task": "unknown",
+            "classes": [],
+            "has_cleanliness_classes": False,
+            "error": None,
+        }
+        if inspect_weights:
+            try:
+                from ultralytics import YOLO
+
+                model = YOLO(str(path))
+                names = getattr(model, "names", {}) or {}
+                class_list = (
+                    [str(names[k]) for k in sorted(names.keys())]
+                    if isinstance(names, dict)
+                    else [str(x) for x in names]
+                )
+                normalized = {c.strip().lower().replace(" ", "_") for c in class_list}
+                has_clean = bool(normalized & _CLEANLINESS_KEYWORDS)
+                entry.update(
+                    {
+                        "compatible": True,
+                        "status": "cleanliness_ready" if has_clean else "coco_general_or_other",
+                        "task": str(getattr(model, "task", "detect")),
+                        "classes": class_list,
+                        "has_cleanliness_classes": has_clean,
+                    }
+                )
+            except Exception as exc:
+                entry.update({"compatible": False, "status": "incompatible", "error": str(exc)})
+        discovered.append(entry)
+
+    return {
+        "models_dir": str(search_root),
+        "configured_model_path": str(cfg_path) if cfg_path else None,
+        "configured_model_exists": bool(cfg_path and cfg_path.is_file()),
+        "discovered_count": len(discovered),
+        "models": discovered,
+        "resolved_device": resolved_dev,
+        "cuda_available": bool(caps.get("cuda_available")),
+        "custom_training_required": not any(m.get("has_cleanliness_classes") for m in discovered),
+    }

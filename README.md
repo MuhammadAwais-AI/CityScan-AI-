@@ -101,8 +101,13 @@ CityScan AI/
 │   └── app.js                     # Auth, live previews, map, gallery, 24h verification UI
 ├── models/                        # Place trained YOLO weights here (e.g. garbage_detector.pt)
 ├── scripts/
-│   ├── benchmark_multistream.py   # Progressive 1–100 stream pipeline & CPU YOLO benchmark tool
-│   ├── generate_demo_video.py     # Generates a sample simulated street video
+│   ├── backup_db.py             # SQLite online backup & PostgreSQL pg_dump helper
+│   ├── benchmark_multistream.py # Progressive 1–100 stream pipeline & CPU YOLO benchmark tool
+│   ├── generate_demo_video.py   # Generates a sample simulated street video
+│   ├── run_ai_worker.py         # Standalone distributed AI inference worker
+│   ├── test_two_virtual_cameras.py # Two-virtual-camera MP4 isolation & latency MVP check
+│   ├── train_detector.py        # Ultralytics YOLO urban-cleanliness training CLI
+│   ├── validate_detector.py     # Model validation & metrics report generator
 │   ├── init_db.py                 # Standalone schema & default config initializer
 │   ├── register_task_scheduler.ps1# Windows Task Scheduler registration helper
 │   ├── run_monitor.py             # Headless 24/7 monitoring + verification runner

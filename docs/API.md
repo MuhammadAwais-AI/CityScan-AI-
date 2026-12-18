@@ -11,7 +11,8 @@ Interactive Swagger/OpenAPI docs: `http://127.0.0.1:8000/docs`
 ## Monitoring, AI Health & Configuration
 - `GET /api/health` — Public health status.
 - `GET /api/overview` — Real-time camera KPIs, incident counts, AI worker count, processing FPS, verification job counts (`viewer+`).
-- `GET /api/detector/health` — Model readiness, `model_profile` (`cleanliness_custom` / `coco_general` / `unconfigured`), `is_cleanliness_specialized`, datasets, thresholds, latency (`viewer+`).
+- `GET /api/detector/health` — Model readiness, `model_profile` (`cleanliness_custom` / `coco_general` / `unconfigured`), `is_cleanliness_specialized`, datasets, thresholds, `imgsz`, latency (`viewer+`).
+- `GET /api/models/status` — Scans `models/` for `.pt`, `.onnx`, `.engine` files and returns compatibility, detected classes, `loaded` / `unavailable` / `incompatible` / `coco_general` status, and CPU/GPU capability (`viewer+`).
 - `GET /api/system/health` — CPU/RAM, database, Redis, storage, ingestion capabilities, and scale profiles (`viewer+`).
 - `GET /api/config/runtime` — Sanitized non-secret runtime settings (`viewer+`).
 - `POST /api/monitoring/start`, `POST /api/monitoring/stop` — Start/stop monitoring worker and 24h scheduler (`operator+`).

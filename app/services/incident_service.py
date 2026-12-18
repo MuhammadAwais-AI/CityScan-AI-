@@ -363,9 +363,43 @@ class IncidentService:
             incident = session.get(Incident, incident_id)
             if incident is None:
                 return None
+            now = utc_now()
             incident.status = new_status
             if new_status == IncidentStatus.RESOLVED.value:
-                incident.resolved_at = utc_now()
+                incident.resolved_at = now
+                if self._settings.demo_mode:
+                    due_at = now + timedelta(
+                        seconds=self._settings.demo_verification_interval_seconds
+                    )
+                else:
+                    due_at = now + timedelta(hours=self._settings.verification_interval_hours)
+                incident.verification_due_at = due_at
+                incident.verification_outcome = VerificationOutcome.PENDING.value
+                incident.admin_review_status = "pending_review"
+
+                # Ensure a pending 24h verification job exists anchored to resolution time
+                existing_job = session.scalars(
+                    select(ScheduledJob).where(
+                        ScheduledJob.incident_id == incident_id,
+                        ScheduledJob.job_type == "verification_24h",
+                        ScheduledJob.status.in_(("pending", "running")),
+                    )
+                ).first()
+                if existing_job is not None:
+                    if existing_job.status == "pending":
+                        existing_job.scheduled_at = due_at
+                else:
+                    session.add(
+                        ScheduledJob(
+                            id=f"job-{uuid.uuid4().hex[:12]}",
+                            incident_id=incident_id,
+                            job_type="verification_24h",
+                            scheduled_at=due_at,
+                            status="pending",
+                            attempts=0,
+                            max_attempts=max(1, self._settings.verification_max_retries),
+                        )
+                    )
             elif new_status == IncidentStatus.REOPENED.value:
                 incident.resolved_at = None
             if admin_notes is not None:

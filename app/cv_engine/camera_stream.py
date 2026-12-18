@@ -34,6 +34,18 @@ class SourceType(str, Enum):
     SIMULATED = "simulated"
 
 
+def normalize_source_type(value: SourceType | str | None, source: str = "") -> SourceType:
+    """Normalize source type values (including 'video' virtual-CCTV alias) safely."""
+    if isinstance(value, SourceType):
+        return value
+    cleaned = (str(value).strip().lower() if value is not None else "")
+    if not cleaned:
+        return infer_source_type(source)
+    if cleaned in ("video", "file", "mp4", "avi", "virtual", "simulated"):
+        return SourceType.SIMULATED
+    return SourceType(cleaned)
+
+
 class ConnectionStatus(str, Enum):
     """Operational connection states for a camera stream."""
 
@@ -457,3 +469,63 @@ class CameraStream:
                 pass
             self._capture = None
             self.active_backend = "none"
+
+
+class VideoSourceAdapter:
+    """Reusable adapter providing one uniform interface for MP4, AVI, webcam, and RTSP sources.
+
+    Switching between recorded demonstration footage and a physical CCTV stream requires changing
+    only configuration (`source_type` / `source`), without touching inference or incident services.
+    Frames are sampled on demand without buffering entire videos in RAM.
+    """
+
+    SUPPORTED_VIDEO_EXTENSIONS = (".mp4", ".avi", ".mov", ".mkv", ".webm")
+
+    def __init__(
+        self,
+        *,
+        camera_id: str,
+        source: str,
+        source_type: SourceType | str | None = None,
+        name: str | None = None,
+        location: str = "Configured Sector",
+        frame_width: int = 640,
+        frame_height: int = 480,
+        target_fps: float = 1.0,
+        sampling_interval_seconds: float = 5.0,
+        ingestion_backend: str = "opencv",
+        capture_factory: CaptureFactory | None = None,
+    ) -> None:
+        resolved_type = normalize_source_type(source_type, source)
+        self.spec = CameraSpec(
+            id=camera_id,
+            name=name or camera_id,
+            source=source,
+            location=location,
+            source_type=resolved_type,
+            frame_width=frame_width,
+            frame_height=frame_height,
+            target_fps=target_fps,
+            sampling_interval_seconds=sampling_interval_seconds,
+            ingestion_backend=ingestion_backend,
+        )
+        self._stream = CameraStream(self.spec, capture_factory=capture_factory)
+
+    @property
+    def stream(self) -> CameraStream:
+        return self._stream
+
+    def open(self) -> bool:
+        return self._stream.connect()
+
+    def is_connected(self) -> bool:
+        return self._stream.connection_status == ConnectionStatus.CONNECTED
+
+    def read_frame(self, auto_reconnect: bool = True) -> FramePacket | None:
+        return self._stream.read_frame(auto_reconnect=auto_reconnect)
+
+    def close(self) -> None:
+        self._stream.disconnect()
+
+    def health(self) -> CameraHealth:
+        return self._stream.get_health()

@@ -75,6 +75,7 @@ class Settings(BaseSettings):
     yolo_model_profile: str = "cleanliness_custom"  # cleanliness_custom | coco_general
     yolo_allow_coco_fallback: bool = False
     yolo_coco_model_name: str = "yolo11n.pt"
+    yolo_imgsz: int = Field(default=640, ge=160, le=1920)
     cv_device: str = "cpu"
     confidence_threshold: float = Field(default=0.45, ge=0.0, le=1.0)
     iou_threshold: float = Field(default=0.45, ge=0.0, le=1.0)
@@ -88,6 +89,8 @@ class Settings(BaseSettings):
     uploads_dir: str = "./data/uploads"
 
     # Live / Simulated Camera Settings
+    camera_id: str = "cam-default"
+    camera_source_type: str = ""  # "" (auto) | video | simulated | webcam | rtsp
     camera_source: str = ""
     cameras_config_path: str = "./cameras.json"
     camera_sampling_interval_seconds: float = Field(default=5.0, gt=0.0)

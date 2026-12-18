@@ -190,6 +190,17 @@ function renderHeaderStatus(overview) {
   modePill.textContent = overview.demo_mode ? "Demo Mode" : "24h Production";
   modePill.className = `pill ${overview.demo_mode ? "pill-sim" : "pill-success"}`;
 
+  const demoBanner = document.getElementById("demo-banner");
+  const simCount = (overview.cameras && overview.cameras.simulated) || 0;
+  if (overview.demo_mode || simCount > 0) {
+    demoBanner.textContent = `DEMO MODE / VIRTUAL CCTV ACTIVE — ${simCount} simulated video camera(s), ${
+      (overview.cameras && overview.cameras.real) || 0
+    } physical camera(s). Simulated detections & intervals are clearly separated from production CCTV.`;
+    demoBanner.classList.remove("hidden");
+  } else {
+    demoBanner.classList.add("hidden");
+  }
+
   const running = Boolean(overview.worker && overview.worker.is_running);
   const chip = document.getElementById("worker-status-chip");
   chip.textContent = running ? "Worker: RUNNING" : "Worker: STOPPED";
@@ -264,7 +275,7 @@ function renderIncidentTable(items) {
             <td>${esc(i.location)}</td>
             <td>${esc(i.category)}</td>
             <td>${Number(i.confidence).toFixed(2)}</td>
-            <td>${statusPill(i.status)}</td>
+            <td>${statusPill(i.status)}${i.admin_review_status === "confirmed" ? ' <span class="pill pill-success">Verified</span>' : ""}</td>
             <td>${esc(fmtLocal(i.created_at))}</td>
             <td><button class="btn btn-secondary btn-sm" onclick="openIncidentModal('${esc(i.id)}')">Inspect</button></td>
           </tr>`
@@ -498,6 +509,10 @@ async function renderCameras() {
 
 async function renderHealth() {
   const health = await api("/api/system/health");
+  let modelStatusPayload = null;
+  try {
+    modelStatusPayload = await api("/api/models/status");
+  } catch (_) {}
   const infer = (health.worker && health.worker.inference) || {};
   const db = health.database || {};
   const redis = health.redis || {};
@@ -535,7 +550,8 @@ async function renderHealth() {
         <tr><td>Database</td><td>${esc(db.dialect || "sqlite")}</td><td>${statusPill(db.status || "unknown")}</td><td>Latency: ${db.latency_ms ?? "—"} ms</td></tr>
         <tr><td>Task Queue &amp; Cache</td><td>${esc(redis.mode || "fallback_local")}</td><td>${statusPill(redis.status === "healthy" ? "connected" : "simulated")}</td><td>DLQ: ${(redis.queues && redis.queues.dead_letter) || 0} · Retried: ${redis.retried_tasks || 0}</td></tr>
         <tr><td>Evidence Storage</td><td>${esc(storage.mode || "local")}</td><td>${statusPill("connected")}</td><td>${storage.bucket ? "Bucket: " + esc(storage.bucket) : esc(storage.local_dir || "")}</td></tr>
-        <tr><td>AI Detector</td><td>${esc(detHealth.model_name || health.detector_model || "unconfigured")}</td><td>${statusPill(health.detector_ready ? "connected" : "simulated")}</td><td>${detHealth.load_error ? esc(detHealth.load_error) : `Device: ${esc(detHealth.device || "cpu")} · Conf >= ${detHealth.confidence_threshold ?? "N/A"}`}</td></tr>
+        <tr><td>AI Detector</td><td>${esc(detHealth.model_name || health.detector_model || "unconfigured")} (${esc((modelStatusPayload && modelStatusPayload.status) || "unavailable")})</td><td>${statusPill(health.detector_ready ? "connected" : "simulated")}</td><td>${detHealth.load_error ? esc(detHealth.load_error) : `Device: ${esc(detHealth.device || "cpu")} · Conf >= ${detHealth.confidence_threshold ?? "N/A"} · Cleanliness model: ${detHealth.is_cleanliness_specialized ? "yes" : "no"}`}</td></tr>
+        <tr><td>Discovered Weights</td><td>${esc((modelStatusPayload && modelStatusPayload.discovery && modelStatusPayload.discovery.discovered_count) ?? 0)} file(s)</td><td>${statusPill((modelStatusPayload && modelStatusPayload.discovery && !modelStatusPayload.discovery.custom_training_required) ? "connected" : "simulated")}</td><td>Configured: <code>${esc((modelStatusPayload && modelStatusPayload.discovery && modelStatusPayload.discovery.configured_model_path) || "—")}</code></td></tr>
         <tr><td>Video Ingestion</td><td>OpenCV=${ing.opencv ? "yes" : "no"} · FFmpeg=${ing.ffmpeg ? "yes" : "no"} · GSt=${ing.gstreamer ? "yes" : "no"}</td><td>${statusPill("connected")}</td><td>MediaMTX: ${ing.mediamtx_configured ? "configured" : "not configured"}</td></tr>
       </tbody>
     </table>`;
@@ -644,7 +660,7 @@ window.openIncidentModal = async function (incidentId) {
     document.getElementById("modal-inc-body").innerHTML = `
       <div class="stack">
         <div class="row-between">
-          <div>${statusPill(inc.status)} ${statusPill(inc.verification_outcome)} ${inc.is_simulated ? '<span class="pill pill-sim">SIMULATED FEED</span>' : ""}</div>
+          <div>${statusPill(inc.status)} ${inc.admin_review_status === "confirmed" ? '<span class="pill pill-success">Verified</span>' : ""} ${statusPill(inc.verification_outcome)} ${inc.is_simulated ? '<span class="pill pill-sim">SIMULATED FEED</span>' : ""}</div>
           <span class="muted">Created: ${esc(fmtLocal(inc.created_at))} · Due: ${esc(fmtLocal(inc.verification_due_at))}</span>
         </div>
         <div class="muted">

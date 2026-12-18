@@ -25,6 +25,7 @@ from app.cv_engine.camera_stream import (
     FramePacket,
     SourceType,
     infer_source_type,
+    normalize_source_type,
 )
 from app.cv_engine.ingestion import IngestionBackend, PopenFactory
 from app.database.models import Camera
@@ -139,9 +140,7 @@ class CameraManager:
     ) -> dict[str, Any]:
         """Create or update a camera definition in SQLite and register its stream."""
         camera_id = validate_camera_id(camera_id)
-        resolved_type = (
-            SourceType(source_type) if source_type is not None else infer_source_type(source)
-        )
+        resolved_type = normalize_source_type(source_type, source)
         is_simulated = resolved_type == SourceType.SIMULATED
         resolved_w = frame_width if frame_width is not None else self._settings.camera_frame_width
         resolved_h = frame_height if frame_height is not None else self._settings.camera_frame_height
@@ -345,15 +344,19 @@ class CameraManager:
         return loaded
 
     def load_from_env(self) -> bool:
-        """Register a single camera from CAMERA_SOURCE if explicitly configured."""
+        """Register a single camera from CAMERA_SOURCE (+ CAMERA_ID / CAMERA_SOURCE_TYPE) if set."""
         source = self._settings.camera_source.strip()
         if not source:
             return False
+        cam_id = (self._settings.camera_id or "cam-default").strip() or "cam-default"
+        raw_type = (self._settings.camera_source_type or "").strip() or None
+        resolved_type = normalize_source_type(raw_type, source)
         self.register_camera(
-            camera_id="cam-default",
-            name="Default Configured Camera",
+            camera_id=cam_id,
+            name="Virtual CCTV Demo Camera" if resolved_type == SourceType.SIMULATED else "Default Configured Camera",
             source=source,
-            location="Configured via CAMERA_SOURCE",
+            source_type=resolved_type,
+            location="Configured via Environment",
         )
         return True
 

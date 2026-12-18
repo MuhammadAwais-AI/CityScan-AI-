@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from app.config import Settings, get_settings
 from app.cv_engine.camera_stream import ConnectionStatus, SourceType
-from app.cv_engine.detector import get_hardware_capabilities
+from app.cv_engine.detector import discover_models, get_hardware_capabilities
 from app.cv_engine.ingestion import generate_mediamtx_config, get_ingestion_capabilities
 from app.database.models import IncidentStatus, ensure_utc
 from app.runtime import AppRuntime
@@ -364,6 +364,8 @@ def create_app(
             1 for c in cameras if c["connection_status"] == ConnectionStatus.CONNECTED.value
         )
         disconnected = len(cameras) - connected
+        simulated_cameras = sum(1 for c in cameras if bool(c.get("is_simulated")))
+        real_cameras = len(cameras) - simulated_cameras
 
         resolved_count = sum(1 for i in incidents if i["status"] == IncidentStatus.RESOLVED.value)
         pending_count = len(incidents) - resolved_count
@@ -383,6 +385,8 @@ def create_app(
                 "total": len(cameras),
                 "connected": connected,
                 "disconnected": disconnected,
+                "simulated": simulated_cameras,
+                "real": real_cameras,
             },
             "incidents": {
                 "total": len(incidents),
@@ -398,7 +402,8 @@ def create_app(
             },
             "worker": worker_stats,
             "scheduler_running": rt.verification_scheduler.is_running,
-            "demo_mode": rt.settings.demo_mode,
+            "demo_mode": rt.settings.demo_mode or simulated_cameras > 0,
+            "demo_cameras_active": simulated_cameras,
             "scale_profile": rt.settings.scale_profile,
         }
         rt.redis_broker.set_cache("dashboard:overview", overview_payload, ttl_seconds=5)
@@ -447,6 +452,35 @@ def create_app(
         return {
             "detector": rt.detector.get_health(),
             "inference_service": worker_stats.get("inference", {}),
+        }
+
+    @app.get("/api/models/status")
+    def get_model_status(
+        _user: dict[str, object] = Depends(require_viewer),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        """Inspect discovered .pt/.onnx/.engine weights, compatibility, classes, and active device."""
+        det_health = rt.detector.get_health()
+        discovery = discover_models(
+            models_dir=Path(rt.settings.yolo_model_path).parent,
+            configured_model_path=rt.settings.yolo_model_path,
+            device=rt.settings.cv_device,
+        )
+        if det_health["ready"] and det_health.get("is_cleanliness_specialized"):
+            overall_status = "loaded"
+        elif det_health["ready"] and det_health.get("model_profile") == "coco_general":
+            overall_status = "coco_general"
+        elif discovery["models"] and all(not m["compatible"] for m in discovery["models"]):
+            overall_status = "incompatible"
+        elif det_health["load_error"] and Path(rt.settings.yolo_model_path).is_file():
+            overall_status = "incompatible"
+        else:
+            overall_status = "unavailable"
+        return {
+            "status": overall_status,
+            "active_detector": det_health,
+            "discovery": discovery,
+            "hardware": get_hardware_capabilities(),
         }
 
     @app.get("/api/config/runtime")

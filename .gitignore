@@ -42,6 +42,13 @@ data/evidence/*
 !data/evidence/.gitkeep
 data/uploads/*
 !data/uploads/.gitkeep
+data/test_videos/*
+!data/test_videos/.gitkeep
+datasets/**/images/*/*
+!datasets/**/images/**/.gitkeep
+datasets/**/labels/*/*
+!datasets/**/labels/**/.gitkeep
+runs/
 data/benchmarks/
 data/backups/
 *.mp4
