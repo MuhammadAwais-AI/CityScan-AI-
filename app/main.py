@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import base64
 import csv
 import io
 import json
 import logging
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import cv2
+import numpy as np
 import psutil
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,8 +23,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.config import Settings, get_settings
-from app.cv_engine.camera_stream import ConnectionStatus, SourceType
-from app.cv_engine.detector import discover_models, get_hardware_capabilities
+from app.cv_engine.camera_stream import ConnectionStatus, FramePacket, SourceType
+from app.cv_engine.detector import discover_models, draw_detections, get_hardware_capabilities
 from app.cv_engine.ingestion import generate_mediamtx_config, get_ingestion_capabilities
 from app.database.models import IncidentStatus, ensure_utc
 from app.runtime import AppRuntime
@@ -38,6 +42,7 @@ logger = logging.getLogger("cityscan.api")
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".webm"}
+ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
 
 class LoginRequest(BaseModel):
@@ -704,6 +709,33 @@ def create_app(
             )
         dest.write_bytes(content)
 
+        # Extract basic video stream metadata & first frame preview to verify frame extraction
+        cap = cv2.VideoCapture(str(dest))
+        video_info: dict[str, Any] = {"readable": False}
+        if cap.isOpened():
+            try:
+                frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+                ok, sample_frame = cap.read()
+                preview_b64 = None
+                if ok and sample_frame is not None:
+                    h, w = sample_frame.shape[:2]
+                    ok_enc, buf = cv2.imencode(".jpg", sample_frame)
+                    if ok_enc:
+                        preview_b64 = "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
+                    video_info = {
+                        "readable": True,
+                        "frame_count": frame_count,
+                        "fps": round(fps, 2),
+                        "duration_seconds": round(frame_count / fps, 2) if fps > 0 and frame_count > 0 else None,
+                        "width": int(w),
+                        "height": int(h),
+                        "is_simulated": True,
+                        "sample_preview_data_url": preview_b64,
+                    }
+            finally:
+                cap.release()
+
         registered = None
         if register_camera:
             try:
@@ -722,7 +754,140 @@ def create_app(
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return {"uploaded_path": str(dest), "camera": registered}
+        return {"uploaded_path": str(dest), "video_info": video_info, "camera": registered}
+
+    @app.post("/api/uploads/image")
+    async def test_image_inference(
+        file: UploadFile = File(...),
+        camera_id: str = Form(default="SIM_IMAGE_TEST"),
+        location: str = Form(default="Uploaded Test Image"),
+        create_incident: bool = Form(default=False),
+        operator: dict[str, object] = Depends(require_operator),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        """Run honest single-image detection & annotated preview generation without a physical camera."""
+        safe_name = Path(file.filename or "sample.jpg").name
+        if not safe_name or safe_name in (".", ".."):
+            raise HTTPException(status_code=400, detail="Invalid upload filename.")
+        ext = Path(safe_name).suffix.lower()
+        if ext not in ALLOWED_IMAGE_EXTENSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported image extension {ext!r}. Allowed: {sorted(ALLOWED_IMAGE_EXTENSIONS)}",
+            )
+
+        content = await file.read()
+        max_bytes = int(rt.settings.max_upload_mb) * 1024 * 1024
+        if len(content) > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Uploaded image exceeds maximum allowed size of {rt.settings.max_upload_mb} MB.",
+            )
+
+        arr = np.frombuffer(content, dtype=np.uint8)
+        frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if frame is None:
+            raise HTTPException(status_code=400, detail="Unable to decode uploaded image.")
+
+        target_w = int(rt.settings.camera_frame_width)
+        target_h = int(rt.settings.camera_frame_height)
+        h, w = frame.shape[:2]
+        if w != target_w or h != target_h:
+            frame = cv2.resize(frame, (target_w, target_h), interpolation=cv2.INTER_AREA)
+
+        now = datetime.now(timezone.utc)
+        packet = FramePacket(
+            camera_id=camera_id.strip() or "SIM_IMAGE_TEST",
+            frame=frame,
+            captured_at=now,
+            source_type=SourceType.SIMULATED,
+            is_simulated=True,
+            width=frame.shape[1],
+            height=frame.shape[0],
+            frame_index=1,
+        )
+
+        t0 = time.perf_counter()
+        detections = rt.detector.detect_raw(packet) if rt.detector.is_ready else []
+        infer_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+        annotated = draw_detections(
+            packet.frame,
+            detections,
+            camera_id=packet.camera_id,
+            captured_at=now,
+        )
+        preview_dir = Path(rt.settings.uploads_dir) / "image_tests"
+        preview_dir.mkdir(parents=True, exist_ok=True)
+        annotated_file = preview_dir / f"{packet.camera_id}_{int(now.timestamp())}.jpg"
+        cv2.imwrite(str(annotated_file), annotated)
+
+        ok_enc, buf = cv2.imencode(".jpg", annotated)
+        annotated_data_url = (
+            "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
+            if ok_enc
+            else None
+        )
+
+        created_incidents: list[dict[str, Any]] = []
+        if create_incident and detections:
+            if rt.camera_manager.get_camera(packet.camera_id) is None:
+                rt.camera_manager.register_camera(
+                    camera_id=packet.camera_id,
+                    name="Simulated Image Tester",
+                    source=str(annotated_file),
+                    source_type=SourceType.SIMULATED,
+                    location=location.strip() or "Uploaded Test Image",
+                    is_active=False,
+                )
+            inc_results = rt.incident_service.record_detections(
+                packet,
+                location.strip() or "Uploaded Test Image",
+                detections,
+            )
+            created_incidents = [r.incident for r in inc_results if r.created]
+
+        det_health = rt.detector.get_health()
+        _audit(
+            rt,
+            operator,
+            "image_inference_test",
+            "upload_image",
+            packet.camera_id,
+            {"detections": len(detections), "detector_ready": rt.detector.is_ready},
+        )
+        return {
+            "is_simulated": True,
+            "feed_label": "SIMULATED",
+            "camera_id": packet.camera_id,
+            "filename": safe_name,
+            "width": packet.width,
+            "height": packet.height,
+            "detector_ready": rt.detector.is_ready,
+            "detector_model": rt.detector.model_name,
+            "is_cleanliness_specialized": det_health.get("is_cleanliness_specialized", False),
+            "device": det_health.get("device", "cpu"),
+            "inference_ms": infer_ms,
+            "detections_count": len(detections),
+            "detections": [
+                {
+                    "category": d.category,
+                    "label": d.label,
+                    "confidence": round(float(d.confidence), 4),
+                    "severity": d.severity,
+                    "bbox": list(d.bbox),
+                }
+                for d in detections
+            ],
+            "created_incidents": created_incidents,
+            "annotated_image_path": str(annotated_file),
+            "annotated_image_data_url": annotated_data_url,
+            "note": (
+                None
+                if rt.detector.is_ready
+                else "No trained YOLO weights loaded (YOLO_MODEL_PATH missing); 0 detections returned honestly without fabrication."
+            ),
+        }
 
     # --- Incidents & Reports ---
     @app.get("/api/incidents/report/export")

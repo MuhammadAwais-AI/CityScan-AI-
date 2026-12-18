@@ -251,3 +251,115 @@ def test_marking_incident_resolved_schedules_24h_post_resolution_verification(tm
         assert len(jobs) == 1
     finally:
         rt.shutdown()
+
+
+def test_camera_free_image_and_video_upload_and_garbage_dataset_prep(tmp_path: Path) -> None:
+    import cv2
+    import io
+    from scripts.prepare_garbage_dataset import inspect_dataset, split_raw_folder
+
+    # 1. Unconfigured detector image upload returns 0 detections honestly
+    settings = _cfg(tmp_path)
+    rt = AppRuntime(settings=settings)
+    app = create_app(settings=settings, runtime=rt, auto_start=False)
+    sample_img = np.full((180, 240, 3), 100, dtype=np.uint8)
+    ok_jpg, jpg_buf = cv2.imencode(".jpg", sample_img)
+    assert ok_jpg
+
+    try:
+        with TestClient(app) as client:
+            tok = client.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": "test-mvp-password"},
+            ).json()["access_token"]
+            headers = {"Authorization": f"Bearer {tok}"}
+
+            res_unconf = client.post(
+                "/api/uploads/image",
+                headers=headers,
+                files={"file": ("street.jpg", io.BytesIO(jpg_buf.tobytes()), "image/jpeg")},
+                data={"camera_id": "SIM_IMG_01", "location": "Sector 2", "create_incident": "true"},
+            )
+            assert res_unconf.status_code == 200
+            body_unconf = res_unconf.json()
+            assert body_unconf["is_simulated"] is True
+            assert body_unconf["feed_label"] == "SIMULATED"
+            assert body_unconf["detector_ready"] is False
+            assert body_unconf["detections_count"] == 0
+            assert body_unconf["created_incidents"] == []
+            assert body_unconf["annotated_image_data_url"].startswith("data:image/jpeg;base64,")
+
+            # 2. Multi-video upload extracts frame metadata + registers simulated streams
+            v1 = create_street_test_video(tmp_path / "feed1.mp4", label_text="FEED 1", accent_bgr=(30, 120, 210), frames=5)
+            up_vid = client.post(
+                "/api/uploads/video",
+                headers=headers,
+                files={"file": ("feed1.mp4", io.BytesIO(v1.read_bytes()), "video/mp4")},
+                data={"camera_id": "CAM_VID_1", "camera_name": "Sim Vid 1", "location": "Zone A"},
+            )
+            assert up_vid.status_code == 201
+            vid_body = up_vid.json()
+            assert vid_body["video_info"]["readable"] is True
+            assert vid_body["video_info"]["frame_count"] >= 5
+            assert vid_body["camera"]["is_simulated"] is True
+    finally:
+        rt.shutdown()
+
+    # 3. Configured detector image upload creates annotated preview + incident + alert
+    dummy_weights = tmp_path / "garbage_detector.pt"
+    dummy_weights.write_bytes(b"stub")
+
+    class _Box:
+        def __init__(self) -> None:
+            self.cls = np.array([0], dtype=np.float32)
+            self.conf = np.array([0.92], dtype=np.float32)
+            self.xyxy = np.array([[20, 30, 140, 150]], dtype=np.float32)
+
+    class _GarbModel:
+        names = {0: "garbage_pile"}
+
+        def predict(self, **_kwargs):
+            return [SimpleNamespace(names=self.names, boxes=[_Box()])]
+
+    det = YOLODetector(dummy_weights, model_loader=lambda _p: _GarbModel())
+    rt2 = AppRuntime(settings=_cfg(tmp_path / "r2", yolo_model_path=str(dummy_weights)), detector=det)
+    app2 = create_app(settings=rt2.settings, runtime=rt2, auto_start=False)
+    try:
+        with TestClient(app2) as client2:
+            tok2 = client2.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": "test-mvp-password"},
+            ).json()["access_token"]
+            h2 = {"Authorization": f"Bearer {tok2}"}
+            res_det = client2.post(
+                "/api/uploads/image",
+                headers=h2,
+                files={"file": ("garb.jpg", io.BytesIO(jpg_buf.tobytes()), "image/jpeg")},
+                data={"camera_id": "SIM_IMG_02", "location": "Alley 9", "create_incident": "true"},
+            )
+            assert res_det.status_code == 200
+            b2 = res_det.json()
+            assert b2["detector_ready"] is True
+            assert b2["detections_count"] == 1
+            assert b2["detections"][0]["category"] == "garbage_accumulation"
+            assert len(b2["created_incidents"]) == 1
+            assert b2["created_incidents"][0]["is_simulated"] is True
+    finally:
+        rt2.shutdown()
+
+    # 4. Garbage dataset validation & splitting helper
+    raw_img_dir = tmp_path / "raw_imgs"
+    raw_lbl_dir = tmp_path / "raw_lbls"
+    ds_dir = tmp_path / "ds_garbage"
+    raw_img_dir.mkdir()
+    raw_lbl_dir.mkdir()
+    for idx in range(5):
+        cv2.imwrite(str(raw_img_dir / f"sample_{idx}.jpg"), sample_img)
+        (raw_lbl_dir / f"sample_{idx}.txt").write_text("0 0.5 0.5 0.3 0.3\n", encoding="utf-8")
+
+    split_res = split_raw_folder(raw_images=raw_img_dir, raw_labels=raw_lbl_dir, dataset_dir=ds_dir, val_ratio=0.2)
+    assert split_res["train_copied"] == 4
+    assert split_res["val_copied"] == 1
+    rep = inspect_dataset(ds_dir, num_classes=1)
+    assert rep["ready_to_train"] is True
+    assert rep["validation_errors"] == []

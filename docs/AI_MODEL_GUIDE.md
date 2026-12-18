@@ -10,11 +10,15 @@ CityScan AI defines three explicit runtime states exposed at `GET /api/detector/
 
 ## Cleanliness Dataset Preparation & Training CLI
 
-Dataset layout & initial 5 urban-cleanliness classes live in `datasets/cityscan_urban/dataset.yaml` (`litter`, `garbage_pile`, `overflowing_bin`, `pothole`, `road_crack`):
+Single-class garbage starter config lives in `datasets/cityscan_garbage/dataset.yaml` (`0: garbage`), and full 5-class urban cleanliness & road-damage config lives in `datasets/cityscan_urban/dataset.yaml` (`litter`, `garbage_pile`, `overflowing_bin`, `pothole`, `road_crack`):
 
-1. Check dataset readiness (`0` images fails safely without fake training):
+1. Validate & organize annotated YOLO images/labels (see `datasets/cityscan_garbage/README.md`):
    ```powershell
-   .\.venv\Scripts\python.exe scripts\train_detector.py --check-only
+   .\.venv\Scripts\python.exe scripts\prepare_garbage_dataset.py
+   ```
+2. Check training readiness (`0` images exits cleanly without fake training):
+   ```powershell
+   .\.venv\Scripts\python.exe scripts\train_detector.py --data datasets\cityscan_garbage\dataset.yaml --check-only
    ```
 2. Populate YOLO images/labels under `datasets/cityscan_urban/images/{train,val}` and `labels/{train,val}`, then train (add `--single-cls` if starting with one unified class):
    ```powershell

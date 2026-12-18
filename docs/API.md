@@ -21,7 +21,8 @@ Interactive Swagger/OpenAPI docs: `http://127.0.0.1:8000/docs`
 - `GET /api/cameras`, `POST /api/cameras`, `DELETE /api/cameras/{camera_id}`, `POST /api/cameras/{camera_id}/reconnect`
 - `GET /api/cameras/{camera_id}/preview`, `GET /api/cameras/{camera_id}/health-history`
 - `GET /api/ingestion/capabilities`, `GET /api/ingestion/mediamtx-config`
-- `POST /api/uploads/video` — Extension-validated & size-limited (`MAX_UPLOAD_MB=100`, returns `413` if exceeded) demo upload (`operator+`).
+- `POST /api/uploads/image` — Camera-free single-image detection & annotated preview endpoint (`file`, `camera_id`, `location`, `create_incident`; returns `SIMULATED` badge, inference ms, bounding boxes, and `annotated_image_data_url`; never fabricates detections) (`operator+`).
+- `POST /api/uploads/video` — Extension-validated & size-limited (`MAX_UPLOAD_MB=100`, returns `413` if exceeded) demo upload extracting `video_info` (`frame_count`, `fps`, `width`, `height`) and registering simulated camera (`operator+`).
 
 ## Incidents, 24h Verification, Notifications & Digest Reports
 - `GET /api/incidents`, `GET /api/incidents/{incident_id}`

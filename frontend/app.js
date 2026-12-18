@@ -920,10 +920,61 @@ document.addEventListener("DOMContentLoaded", () => {
     fd.append("location", document.getElementById("upload-cam-location").value);
     fd.append("register_camera", "true");
     try {
-      await api("/api/uploads/video", { method: "POST", body: fd });
-      showToast("Demo video uploaded and registered as simulated camera.");
+      const up = await api("/api/uploads/video", { method: "POST", body: fd });
+      const info = up.video_info || {};
+      const details = info.readable
+        ? ` (${info.width}x${info.height}, ${info.frame_count} frames @ ${info.fps} FPS)`
+        : "";
+      showToast(`Demo video uploaded and registered as SIMULATED camera${details}.`);
       renderCameras();
     } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  document.getElementById("image-test-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fileInput = document.getElementById("test-image-file");
+    if (!fileInput.files.length) return;
+    const fd = new FormData();
+    fd.append("file", fileInput.files[0]);
+    fd.append("camera_id", document.getElementById("test-image-cam").value.trim() || "SIM_IMAGE_TEST");
+    fd.append("location", document.getElementById("test-image-loc").value.trim() || "Uploaded Test Frame");
+    fd.append("create_incident", document.getElementById("test-image-incident").checked ? "true" : "false");
+    const outEl = document.getElementById("image-test-result");
+    outEl.innerHTML = `<p class="muted">Running frame preprocessing and model inference...</p>`;
+    try {
+      const res = await api("/api/uploads/image", { method: "POST", body: fd });
+      const detRows = (res.detections || []).length
+        ? `<table><thead><tr><th>Category</th><th>Label</th><th>Confidence</th><th>Severity</th><th>BBox</th></tr></thead><tbody>
+            ${res.detections
+              .map(
+                (d) =>
+                  `<tr><td>${esc(d.category)}</td><td>${esc(d.label)}</td><td>${Number(d.confidence).toFixed(2)}</td><td>${statusPill(d.severity)}</td><td><code>[${esc(d.bbox.join(", "))}]</code></td></tr>`
+              )
+              .join("")}
+          </tbody></table>`
+        : `<p class="muted">${esc(res.note || "0 detections on this image.")}</p>`;
+      outEl.innerHTML = `
+        <div class="compare-grid">
+          <div>
+            ${
+              res.annotated_image_data_url
+                ? `<img src="${res.annotated_image_data_url}" alt="Annotated Test Frame" />`
+                : `<p class="muted">Preview unavailable.</p>`
+            }
+          </div>
+          <div class="stack">
+            <div class="row-between">
+              <div><span class="pill pill-sim">${esc(res.feed_label)}</span> ${statusPill(res.detector_ready ? "connected" : "simulated")}</div>
+              <span class="muted">${res.width}x${res.height} · ${res.inference_ms} ms (${esc(res.device)})</span>
+            </div>
+            <div class="muted">Model: <strong>${esc(res.detector_model)}</strong> · Detections: <strong>${res.detections_count}</strong> · Incidents created: <strong>${(res.created_incidents || []).length}</strong></div>
+            ${detRows}
+          </div>
+        </div>`;
+    } catch (err) {
+      outEl.innerHTML = `<div class="alert-banner">${esc(err.message)}</div>`;
       showToast(err.message, true);
     }
   });

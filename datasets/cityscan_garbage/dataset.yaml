@@ -1,0 +1,9 @@
+# CityScan AI — Dedicated Single-Class Garbage Detection Dataset Configuration
+# Recommended starting point when initially collecting & labeling urban waste datasets.
+path: ./datasets/cityscan_garbage
+train: images/train
+val: images/val
+
+nc: 1
+names:
+  0: garbage

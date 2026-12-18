@@ -106,6 +106,20 @@
           </div>
           <div id="live-camera-grid" class="camera-grid"></div>
         </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>Camera-Free Image Inference Tester <span class="pill pill-sim">SIMULATED</span></h3>
+            <span class="muted">Test frame resizing, YOLO detection, and annotated bounding-box output without a physical camera</span>
+          </div>
+          <form id="image-test-form" class="filter-row">
+            <input type="file" id="test-image-file" accept=".jpg,.jpeg,.png,.bmp,.webp" required />
+            <input type="text" id="test-image-cam" value="SIM_IMAGE_TEST" placeholder="Simulated Camera ID" />
+            <input type="text" id="test-image-loc" value="Uploaded Test Frame" placeholder="Location" />
+            <label class="checkbox-row"><input type="checkbox" id="test-image-incident" /><span>Create incident if detected</span></label>
+            <button type="submit" class="btn btn-primary">Run Image Test</button>
+          </form>
+          <div id="image-test-result" class="stack" style="margin-top:0.85rem;"></div>
+        </div>
       </section>
 
       <!-- TAB: INCIDENTS & EVIDENCE GALLERY -->
