@@ -8,7 +8,9 @@ import hmac
 import json
 import os
 import re
+import threading
 import time
+from collections import defaultdict, deque
 
 _URL_CREDS_RE = re.compile(
     r"((?:rtsp|rtsps|http|https)://[^:/@\s]+):([^@\s]+)@",
@@ -161,3 +163,26 @@ def verify_access_token(token: str, secret_key: str) -> dict[str, object] | None
         return payload
     except Exception:
         return None
+
+
+class RateLimiter:
+    """Thread-safe in-memory sliding-window rate limiter for API & login protection."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._events: dict[str, deque[float]] = defaultdict(deque)
+
+    def allow(self, key: str, limit: int, window_seconds: float = 60.0) -> tuple[bool, int]:
+        """Record a request if under limit; return (allowed, retry_after_seconds)."""
+        now = time.monotonic()
+        cutoff = now - max(1.0, float(window_seconds))
+        cap = max(1, int(limit))
+        with self._lock:
+            q = self._events[key]
+            while q and q[0] < cutoff:
+                q.popleft()
+            if len(q) >= cap:
+                retry_after = max(1, int(window_seconds - (now - q[0])))
+                return False, retry_after
+            q.append(now)
+            return True, 0

@@ -63,6 +63,34 @@ CATEGORY_SEVERITY_DEFAULTS: dict[str, str] = {
     "waterlogging": "high",
 }
 
+COCO_GENERAL_PROXY_MAPPING: dict[str, str] = {
+    "bottle": "street_litter",
+    "cup": "street_litter",
+}
+
+PUBLIC_DATASET_CATALOG: tuple[dict[str, str], ...] = (
+    {
+        "name": "TACO (Trash Annotations in Context)",
+        "focus": "Street litter, bottles, wrappers, bags",
+        "suitability": "Strong seed dataset for street_litter; needs CCTV overhead angle augmentation.",
+    },
+    {
+        "name": "UAVVaste / Municipal Dump Datasets",
+        "focus": "Garbage piles and roadside waste dumping",
+        "suitability": "Well suited for garbage_accumulation from elevated angles.",
+    },
+    {
+        "name": "RDD2022 (Road Damage Dataset)",
+        "focus": "Potholes, alligator cracks, longitudinal road damage",
+        "suitability": "Standard public dataset for road_damage detection.",
+    },
+    {
+        "name": "Custom Municipal CCTV Dataset",
+        "focus": "City-specific overflowing bins, waterlogging, day/night glare",
+        "suitability": "Required for high-precision production deployment on target cameras.",
+    },
+)
+
 
 @dataclass(slots=True)
 class Detection:
@@ -96,6 +124,24 @@ def bbox_iou(box_a: tuple[int, int, int, int], box_b: tuple[int, int, int, int])
     area_b = max(0, bx2 - bx1) * max(0, by2 - by1)
     union = area_a + area_b - inter_area
     return float(inter_area / union) if union > 0 else 0.0
+
+
+def apply_class_nms(detections: list[Detection], iou_threshold: float = 0.45) -> list[Detection]:
+    """Suppress overlapping duplicate boxes per category using greedy Non-Maximum Suppression."""
+    if len(detections) <= 1:
+        return detections
+    threshold = max(0.05, min(1.0, float(iou_threshold)))
+    ordered = sorted(detections, key=lambda d: d.confidence, reverse=True)
+    kept: list[Detection] = []
+    for candidate in ordered:
+        suppressed = False
+        for existing in kept:
+            if existing.category == candidate.category and bbox_iou(existing.bbox, candidate.bbox) >= threshold:
+                suppressed = True
+                break
+        if not suppressed:
+            kept.append(candidate)
+    return kept
 
 
 def draw_detections(
@@ -262,10 +308,13 @@ class BaseDetector(ABC):
             "status": "ready" if self.is_ready else "unavailable",
             "model_name": self.model_name,
             "model_path": None,
+            "model_profile": "unconfigured",
+            "is_cleanliness_specialized": False,
             "device": "cpu",
             "confidence_threshold": None,
             "iou_threshold": None,
             "supported_categories": sorted(CATEGORY_SEVERITY_DEFAULTS.keys()),
+            "public_datasets": list(PUBLIC_DATASET_CATALOG),
             "load_error": None if self.is_ready else "Model not configured.",
             "inference_calls": 0,
             "failed_calls": 0,
@@ -300,10 +349,13 @@ class UnconfiguredModelDetector(BaseDetector):
             "status": "unavailable",
             "model_name": self.model_name,
             "model_path": self._model_path,
+            "model_profile": "unconfigured",
+            "is_cleanliness_specialized": False,
             "device": "cpu",
             "confidence_threshold": None,
             "iou_threshold": None,
             "supported_categories": sorted(CATEGORY_SEVERITY_DEFAULTS.keys()),
+            "public_datasets": list(PUBLIC_DATASET_CATALOG),
             "load_error": self._reason,
             "inference_calls": 0,
             "failed_calls": 0,
@@ -348,8 +400,12 @@ class YOLODetector(BaseDetector):
         class_mapping: dict[str, str] | None = None,
         category_thresholds: dict[str, float] | None = None,
         model_loader: ModelLoader | None = None,
+        model_profile: str = "cleanliness_custom",
+        allow_missing_file_for_pretrained: bool = False,
     ) -> None:
         self._model_path = Path(model_path)
+        self._model_profile = model_profile
+        self._allow_missing_file = allow_missing_file_for_pretrained
         self._device = resolve_compute_device(device)
         self._conf = float(confidence_threshold)
         self._iou = float(iou_threshold)
@@ -376,7 +432,7 @@ class YOLODetector(BaseDetector):
         self._load_model()
 
     def _load_model(self) -> None:
-        if not self._model_path.is_file():
+        if not self._allow_missing_file and not self._model_path.is_file():
             self._load_error = f"Model weights not found at {self._model_path}"
             logger.warning("%s. Real AI detection is disabled until weights are provided.", self._load_error)
             return
@@ -412,17 +468,21 @@ class YOLODetector(BaseDetector):
     def get_health(self) -> dict[str, Any]:
         """Return YOLO model status, thresholds, category map, and latency telemetry."""
         caps = get_hardware_capabilities()
+        is_specialized = self._model_profile == "cleanliness_custom" and self.is_ready
         with self._lock:
             return {
                 "ready": self.is_ready,
                 "status": "ready" if self.is_ready else "error",
                 "model_name": self.model_name,
                 "model_path": str(self._model_path),
+                "model_profile": self._model_profile,
+                "is_cleanliness_specialized": is_specialized,
                 "device": self._device,
                 "confidence_threshold": self._conf,
                 "iou_threshold": self._iou,
                 "supported_categories": sorted(set(self._class_mapping.values())),
                 "category_thresholds": dict(self._category_thresholds),
+                "public_datasets": list(PUBLIC_DATASET_CATALOG),
                 "load_error": self._load_error,
                 "inference_calls": self._inference_calls,
                 "failed_calls": self._failed_calls,
@@ -462,10 +522,14 @@ class YOLODetector(BaseDetector):
                     bbox=(xyxy[0], xyxy[1], xyxy[2], xyxy[3]),
                     label=raw_label,
                     severity=CATEGORY_SEVERITY_DEFAULTS.get(category, "medium"),
-                    metadata={"model_class_id": cls_id, "device": self._device},
+                    metadata={
+                        "model_class_id": cls_id,
+                        "device": self._device,
+                        "model_profile": self._model_profile,
+                    },
                 )
             )
-        return parsed
+        return apply_class_nms(parsed, iou_threshold=self._iou)
 
     def detect_raw_batch(self, frame_packets: list[FramePacket]) -> list[list[Detection]]:
         """Run batched YOLO inference over multiple frames in one forward call."""
@@ -553,15 +617,39 @@ def create_detector(
 ) -> BaseDetector:
     """Build the configured detector, safely falling back if weights are missing."""
     model_path = Path(settings.yolo_model_path)
-    if not model_path.is_file():
-        return UnconfiguredModelDetector(model_path)
-
     class_mapping = dict(DEFAULT_CLASS_TO_CATEGORY)
     custom_map = _parse_json_dict(settings.yolo_class_mapping_json)
     if custom_map:
         class_mapping.update({str(k).lower(): str(v) for k, v in custom_map.items()})
 
     category_thresholds = _parse_json_dict(settings.yolo_category_thresholds_json)
+
+    if not model_path.is_file():
+        if settings.yolo_allow_coco_fallback:
+            coco_map = dict(COCO_GENERAL_PROXY_MAPPING)
+            coco_map.update(class_mapping)
+            coco_det = YOLODetector(
+                model_path=settings.yolo_coco_model_name,
+                device=settings.cv_device,
+                confidence_threshold=settings.confidence_threshold,
+                iou_threshold=settings.iou_threshold,
+                confirmation_frames=settings.detection_confirmation_frames,
+                confirmation_window_seconds=settings.detection_confirmation_window_seconds,
+                class_mapping=coco_map,
+                category_thresholds=category_thresholds,
+                model_loader=model_loader,
+                model_profile="coco_general",
+                allow_missing_file_for_pretrained=True,
+            )
+            if coco_det.is_ready:
+                logger.warning(
+                    "Running general COCO pretrained model (%s) because custom cleanliness weights "
+                    "were not found at %s. COCO does NOT detect arbitrary waste dumping or road damage.",
+                    settings.yolo_coco_model_name,
+                    model_path,
+                )
+                return coco_det
+        return UnconfiguredModelDetector(model_path)
 
     detector = YOLODetector(
         model_path=model_path,
@@ -573,6 +661,7 @@ def create_detector(
         class_mapping=class_mapping,
         category_thresholds=category_thresholds,
         model_loader=model_loader,
+        model_profile=settings.yolo_model_profile,
     )
     if not detector.is_ready:
         return UnconfiguredModelDetector(model_path, reason=detector.load_error)

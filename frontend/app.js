@@ -12,7 +12,9 @@ const TAB_TITLES = {
   verifications: ["24-Hour Verification History", "Persistent scheduled checks, countdown timers, retries, and AI comparisons"],
   notifications: ["Alerts & Notification Settings", "Authority delivery history, SMTP/simulated mode, and admin controls"],
   cameras: ["Camera Management", "Register RTSP cameras, webcams, or upload simulated street videos"],
-  health: ["System Health", "Background worker, scheduler, CPU/RAM metrics, and hardware capabilities"],
+  users: ["User & Administrator Management", "Manage PBKDF2-protected RBAC accounts (admin, operator, viewer)"],
+  config: ["Reports & System Settings", "Daily/weekly cleanliness digests and sanitized runtime configuration"],
+  health: ["System Health", "Background worker, scheduler, CPU/RAM/GPU metrics, and hardware capabilities"],
 };
 
 function esc(val) {
@@ -170,6 +172,8 @@ async function loadAllActive() {
     else if (state.activeTab === "verifications") await renderVerifications();
     else if (state.activeTab === "notifications") await renderNotifications();
     else if (state.activeTab === "cameras") await renderCameras();
+    else if (state.activeTab === "users") await renderUsers();
+    else if (state.activeTab === "config") await renderConfigAndReports();
     else if (state.activeTab === "health") await renderHealth();
   } catch (err) {
     showToast(err.message, true);
@@ -218,12 +222,13 @@ function renderBars(containerId, countsObj, total) {
 }
 
 async function renderOverview(overview) {
+  const infer = (overview.worker && overview.worker.inference) || {};
   const kpis = [
     ["Total Cameras", overview.cameras.total, `${overview.cameras.connected} connected / ${overview.cameras.disconnected} disconnected`],
     ["Active Incidents", overview.incidents.pending, `${overview.incidents.reopened} reopened`],
     ["Resolved Incidents", overview.incidents.resolved, `${overview.incidents.total} total detected`],
     ["Pending 24h Checks", overview.verifications.pending_jobs, `${overview.verifications.total_jobs} total scheduled`],
-    ["Frames Sampled", overview.worker.frames_sampled || 0, `Detector: ${overview.worker.detector_ready ? overview.worker.detector_model : "Model not loaded"}`],
+    ["AI Workers & FPS", `${infer.worker_count || 0} worker(s)`, `${infer.throughput_fps ?? 0} FPS · Model: ${overview.worker.detector_ready ? overview.worker.detector_model : "Unconfigured"}`],
   ];
   document.getElementById("overview-kpis").innerHTML = kpis
     .map(
@@ -570,6 +575,65 @@ async function renderHealth() {
   document.getElementById("health-json").textContent = JSON.stringify(health, null, 2);
 }
 
+async function renderUsers() {
+  const target = document.getElementById("users-table");
+  try {
+    const users = await api("/api/users");
+    target.innerHTML = users.length
+      ? `<table><thead><tr><th>Username</th><th>Role</th><th>Email</th><th>Active</th><th>Last Login</th></tr></thead><tbody>
+          ${users
+            .map(
+              (u) => `<tr>
+                <td><strong>${esc(u.username)}</strong></td>
+                <td>${statusPill(u.role)}</td>
+                <td>${esc(u.email || "—")}</td>
+                <td>${u.is_active ? "Yes" : "No"}</td>
+                <td>${esc(fmtLocal(u.last_login_at))}</td>
+              </tr>`
+            )
+            .join("")}
+        </tbody></table>`
+      : `<p class="muted">No user accounts found.</p>`;
+  } catch (err) {
+    target.innerHTML = `<p class="muted">${esc(err.message)} (Admin role required)</p>`;
+  }
+}
+
+async function loadDigest(period = "daily") {
+  const digest = await api(`/api/reports/digest?period=${encodeURIComponent(period)}`);
+  const cards = [
+    ["Window", `${digest.window_days}d (${digest.period})`, fmtLocal(digest.generated_at_utc)],
+    ["Incidents Created", digest.incidents_created, `${digest.high_priority_in_window} high-priority`],
+    ["Resolved (Window)", digest.incidents_resolved_in_window, `${digest.open_incidents_total} currently open`],
+    ["Verifications Run", digest.verifications_executed, `${digest.cameras_total} total cameras`],
+  ];
+  document.getElementById("digest-summary").innerHTML = cards
+    .map(
+      ([label, val, sub]) => `
+      <div class="kpi-card">
+        <div class="kpi-label">${esc(label)}</div>
+        <div class="kpi-value" style="font-size:1.2rem;">${esc(val)}</div>
+        <div class="kpi-sub">${esc(sub)}</div>
+      </div>`
+    )
+    .join("");
+  document.getElementById("digest-json").textContent = JSON.stringify(digest, null, 2);
+}
+
+async function renderConfigAndReports() {
+  await loadDigest("daily");
+  const cfg = await api("/api/config/runtime");
+  document.getElementById("runtime-config-table").innerHTML = `
+    <table>
+      <thead><tr><th>Setting</th><th>Value</th></tr></thead>
+      <tbody>
+        ${Object.entries(cfg)
+          .map(([k, v]) => `<tr><td><code>${esc(k)}</code></td><td>${esc(v)}</td></tr>`)
+          .join("")}
+      </tbody>
+    </table>`;
+}
+
 window.openIncidentModal = async function (incidentId) {
   try {
     const detail = await api(`/api/incidents/${encodeURIComponent(incidentId)}`);
@@ -847,6 +911,30 @@ document.addEventListener("DOMContentLoaded", () => {
       showToast(err.message, true);
     }
   });
+
+  document.getElementById("user-upsert-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/users", {
+        method: "POST",
+        body: JSON.stringify({
+          username: document.getElementById("usr-username").value.trim(),
+          password: document.getElementById("usr-password").value,
+          role: document.getElementById("usr-role").value,
+          email: document.getElementById("usr-email").value.trim() || null,
+          is_active: true,
+        }),
+      });
+      showToast("User account saved.");
+      e.target.reset();
+      renderUsers();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  document.getElementById("digest-daily-btn").addEventListener("click", () => loadDigest("daily"));
+  document.getElementById("digest-weekly-btn").addEventListener("click", () => loadDigest("weekly"));
 
   if (state.token) {
     showApp();

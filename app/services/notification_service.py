@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from datetime import timedelta
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
@@ -17,8 +18,12 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings, get_settings
 from app.database.models import (
+    Camera,
+    Incident,
+    IncidentStatus,
     Notification,
     NotificationConfig,
+    Verification,
     VerificationOutcome,
     ensure_utc,
     utc_now,
@@ -114,8 +119,9 @@ class NotificationService:
 
         inc_id = str(incident["id"])
         sim_tag = " [SIMULATED FEED]" if incident.get("is_simulated") else ""
+        prio_tag = " [HIGH PRIORITY]" if str(incident.get("severity", "")).lower() in ("high", "critical") else ""
         subject = (
-            f"[CityScan AI]{sim_tag} New Incident: {incident['category']} "
+            f"[CityScan AI]{prio_tag}{sim_tag} New Incident: {incident['category']} "
             f"at {incident['location']} ({inc_id})"
         )
         body = (
@@ -139,6 +145,74 @@ class NotificationService:
             evidence_path=str(incident.get("annotated_evidence_path") or incident["evidence_path"]),
             deduplicate_by_incident=True,
         )
+
+    def notify_incident_assigned(
+        self,
+        incident: dict[str, Any],
+        assigned_to: str | None,
+    ) -> dict[str, Any] | None:
+        """Notify authorities / assigned officer when an incident is assigned."""
+        cfg = self.get_config()
+        if not cfg["enabled"] or not assigned_to:
+            return None
+        inc_id = str(incident["id"])
+        subject = f"[CityScan AI] Incident Assigned ({assigned_to}): {incident['category']} ({inc_id})"
+        body = (
+            f"Incident ID: {inc_id}\n"
+            f"Assigned Officer / Team: {assigned_to}\n"
+            f"Camera ID: {incident['camera_id']}\n"
+            f"Location: {incident['location']}\n"
+            f"Category: {incident['category']}\n"
+            f"Severity: {incident['severity']}\n"
+            f"Status: {incident['status']}\n"
+            f"24h Verification Due (UTC): {incident['verification_due_at']}\n"
+        )
+        return self._dispatch(
+            notification_type=f"incident_assigned:{assigned_to}",
+            subject=subject,
+            body=body,
+            incident_id=inc_id,
+            camera_id=str(incident["camera_id"]),
+            evidence_path=str(incident.get("annotated_evidence_path") or incident.get("evidence_path") or ""),
+            deduplicate_by_incident=False,
+            deduplicate_cooldown_seconds=self._settings.notification_cooldown_seconds,
+        )
+
+    def generate_digest_report(self, period: str = "daily") -> dict[str, Any]:
+        """Compile a structured daily (24h) or weekly (7d) cleanliness & verification report."""
+        normalized = (period or "daily").strip().lower()
+        days = 7 if normalized == "weekly" else 1
+        now = utc_now()
+        cutoff = now - timedelta(days=days)
+
+        with session_scope(self._session_factory) as session:
+            incidents = session.scalars(select(Incident)).all()
+            cameras = session.scalars(select(Camera)).all()
+            verifications = session.scalars(select(Verification)).all()
+
+        recent_inc = [i for i in incidents if ensure_utc(i.created_at) >= cutoff]
+        recent_ver = [v for v in verifications if ensure_utc(v.checked_at) >= cutoff]
+
+        by_cat: dict[str, int] = {}
+        for inc in recent_inc:
+            by_cat[inc.category] = by_cat.get(inc.category, 0) + 1
+
+        resolved_count = sum(1 for i in recent_inc if i.status == IncidentStatus.RESOLVED.value)
+        open_count = sum(1 for i in incidents if i.status != IncidentStatus.RESOLVED.value)
+        high_priority = sum(1 for i in recent_inc if str(i.severity).lower() in ("high", "critical"))
+
+        return {
+            "period": "weekly" if days == 7 else "daily",
+            "window_days": days,
+            "generated_at_utc": now.isoformat(),
+            "cameras_total": len(cameras),
+            "incidents_created": len(recent_inc),
+            "incidents_resolved_in_window": resolved_count,
+            "open_incidents_total": open_count,
+            "high_priority_in_window": high_priority,
+            "verifications_executed": len(recent_ver),
+            "by_category": by_cat,
+        }
 
     def notify_verification_result(
         self,

@@ -27,13 +27,15 @@ Municipal sanitation teams rely heavily on reactive citizen complaints and manua
 
 ## Documentation Index
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — System architecture and subsystem interactions.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Decoupled 100-camera component architecture & data flow.
+- [docs/API.md](docs/API.md) — REST endpoints, RBAC, rate limits, digest reports, and verification routes.
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — `configs/{dev,demo,prod}.env.example`, Docker Compose (`postgres`, `redis`, `minio`, `mediamtx`, `nginx`), and cloud VPS cost estimates.
+- [docs/AI_MODEL_GUIDE.md](docs/AI_MODEL_GUIDE.md) & [MODEL_TRAINING_GUIDE.md](MODEL_TRAINING_GUIDE.md) — Modular YOLO interface, COCO distinction, datasets, and fine-tuning.
+- [docs/CAMERA_SETUP.md](docs/CAMERA_SETUP.md) — RTSP credential protection, webcams, MediaMTX, FFmpeg, GStreamer.
+- [docs/BENCHMARKING.md](docs/BENCHMARKING.md) & [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md) — Multi-stream load testing results (`1`–`100` streams).
+- [docs/SECURITY.md](docs/SECURITY.md) — PBKDF2 auth, RBAC, rate limiting, upload size caps, backups, and security checklist.
 - [ENVIRONMENT_SETUP.md](ENVIRONMENT_SETUP.md) — Local `.venv` installation and environment variable reference.
-- [DEPLOYMENT.md](DEPLOYMENT.md) — `configs/{dev,demo,prod}.env.example`, Docker Compose (`postgres`, `redis`, `minio`, `mediamtx`, `api`, `monitoring_worker`, `task_worker`), and Windows Task Scheduler deployment.
-- [API_DOCUMENTATION.md](API_DOCUMENTATION.md) — REST endpoints and RBAC permissions (`admin`, `operator`, `viewer`).
 - [SCALABILITY.md](SCALABILITY.md) — `4cam`–`100cam` deployment profiles and hardware capacity notes.
-- [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md) — Measured multi-stream pipeline & CPU YOLO forward-pass benchmarks (`1` to `100` streams).
-- [MODEL_TRAINING_GUIDE.md](MODEL_TRAINING_GUIDE.md) — Datasets, class mapping, and YOLO training workflow.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Contribution guidelines and security checklist.
 
 ---
@@ -291,10 +293,12 @@ Once running (`scripts/run_server.py`), sign in at `http://127.0.0.1:8000` to ac
 ## Multi-Stream Benchmark Results
 
 Measured on the local development laptop (**Windows 11, Intel Core i5 8th Gen 4C/8T, 15.86 GB RAM, CPU-only, CUDA unavailable**) using `scripts/benchmark_multistream.py`:
-- **Simulated pipeline (`320x240` frames, `batch_size=8`, `inference_workers=2`, `max_workers=16`):** Scaled cleanly from `1` stream (`4.99 FPS`, `0` drops) to `100` simulated streams (`498.22 FPS`, `0` dropped frames, `~6.52 ms` reconnect recovery, `14.3%` host CPU).
-- **CPU YOLO forward-pass probe (`yolo11n.yaml` untrained timing baseline on `320x240`):** `34.08 ms` average latency (`29.34 FPS` max per CPU inference worker).
+- **Simulated pipeline (`320x240` frames, `batch_size=8`, `inference_workers=2`, `max_workers=16`):** Scaled cleanly from `1` stream (`5.32 FPS`, `0` drops) to `100` simulated streams (`512.72 FPS`, `0` dropped frames, `~6.56 ms` reconnect recovery, `15.2%` host CPU).
+- **CPU YOLO forward-pass probe (`yolo11n.yaml` untrained timing baseline on `320x240`):** `36.36 ms` average latency (`27.5 FPS` max per CPU inference worker).
 
-See [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md) for full tables and honest production hardware caveats.
+![Multi-Stream Benchmark Chart](docs/images/benchmark_performance.png)
+
+See [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md) and [docs/BENCHMARKING.md](docs/BENCHMARKING.md) for full tables and honest production hardware caveats.
 
 ---
 

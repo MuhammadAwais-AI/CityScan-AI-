@@ -1,6 +1,6 @@
 # CityScan AI — Multi-Stream Benchmark Report
 
-Generated at: `2026-12-18T05:43:35.181842+00:00`
+Generated at: `2026-12-18T06:53:44.396395+00:00`
 
 ## Honest Capacity Distinction
 
@@ -19,23 +19,30 @@ Generated at: `2026-12-18T05:43:35.181842+00:00`
 
 | Streams | Worker Pool | Captured | Processed | Dropped (%) | Throughput (FPS) | Avg Latency (ms) | P95 Latency (ms) | Peak Queue | CPU (%) | Process RSS (MB) | Recovery (ms) | Stable |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---:|
-| 1 | 1 | 10 | 10 | 0 (0.0%) | 4.99 | 5.44 | 5.6 | 1/128 | 7.9 | 209.0 | 7.11 | Yes |
-| 4 | 4 | 40 | 40 | 0 (0.0%) | 19.97 | 3.84 | 5.47 | 3/128 | 7.6 | 210.8 | 6.04 | Yes |
-| 10 | 10 | 100 | 100 | 0 (0.0%) | 49.89 | 2.7 | 3.71 | 7/128 | 9.5 | 212.8 | 6.44 | Yes |
-| 25 | 16 | 250 | 250 | 0 (0.0%) | 124.64 | 2.97 | 5.7 | 21/128 | 14.0 | 217.6 | 5.98 | Yes |
-| 50 | 16 | 500 | 500 | 0 (0.0%) | 249.48 | 2.5 | 3.69 | 41/128 | 11.4 | 225.1 | 5.87 | Yes |
-| 100 | 16 | 1000 | 1000 | 0 (0.0%) | 498.22 | 2.32 | 2.72 | 90/128 | 14.3 | 236.1 | 6.52 | Yes |
+| 1 | 1 | 8 | 8 | 0 (0.0%) | 5.32 | 5.47 | 5.66 | 1/128 | 11.5 | 210.0 | 6.35 | Yes |
+| 4 | 4 | 32 | 32 | 0 (0.0%) | 21.28 | 3.76 | 5.31 | 4/128 | 10.9 | 211.5 | 7.14 | Yes |
+| 10 | 10 | 80 | 80 | 0 (0.0%) | 53.15 | 3.38 | 5.67 | 8/128 | 12.6 | 213.5 | 6.53 | Yes |
+| 25 | 16 | 200 | 200 | 0 (0.0%) | 132.68 | 2.88 | 5.67 | 16/128 | 10.4 | 218.3 | 6.37 | Yes |
+| 50 | 16 | 400 | 400 | 0 (0.0%) | 265.22 | 2.95 | 5.84 | 40/128 | 24.6 | 225.4 | 6.93 | Yes |
+| 100 | 16 | 800 | 800 | 0 (0.0%) | 512.72 | 2.4 | 2.78 | 84/128 | 15.2 | 237.1 | 6.56 | Yes |
 
 ## CPU YOLO Forward-Pass Probe
 
 - **Executed:** `True`
 - **Model Source:** `yolo11n.yaml (untrained architecture probe)`
 - **Frame Size:** `320x240`
-- **Avg Inference Latency:** `34.08 ms`
-- **P95 Inference Latency:** `31.12 ms`
-- **Single-Worker Max Throughput:** `29.34 FPS`
-- **Estimated Safe Streams on Single CPU Worker @ 0.2 FPS sampling (5s interval):** `102`
+- **Avg Inference Latency:** `36.36 ms`
+- **P95 Inference Latency:** `32.6 ms`
+- **Single-Worker Max Throughput:** `27.5 FPS`
+- **Estimated Safe Streams on Single CPU Worker @ 0.2 FPS sampling (5s interval):** `96`
 - **Note:** Untrained yolo11n.yaml forward-pass timing only (no trained urban weights exist).
+
+
+## Capacity Assessment & 100-Stream Infrastructure Recommendation
+
+- **Max Stable Simulated Stream Tier Tested:** `100` streams
+- **Estimated Safe Live CPU Streams (@ 5s / 0.2 FPS sampling, single worker):** `96` (untrained forward pass baseline only; RTSP H.264 decode adds extra CPU load)
+- **Recommended Production Infrastructure for 100 Real RTSP Streams:** 100 live RTSP streams @ 5s-10s sampling require MediaMTX RTSP proxy, PostgreSQL 16, Redis 7, MinIO, 16+ CPU cores for FFmpeg decode, and 1-2 NVIDIA T4/L4 GPUs (or multi-node GPU workers) for YOLO inference.
 
 ## Reproducing This Benchmark
 

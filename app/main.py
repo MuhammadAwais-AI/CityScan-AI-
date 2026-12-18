@@ -14,7 +14,7 @@ from typing import Any
 import psutil
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -26,6 +26,7 @@ from app.database.models import IncidentStatus, ensure_utc
 from app.runtime import AppRuntime
 from app.scale_profiles import list_scale_profiles
 from app.security import (
+    RateLimiter,
     create_access_token,
     hash_password,
     verify_access_token,
@@ -144,8 +145,23 @@ def create_app(
         allow_headers=["Authorization", "Content-Type"],
     )
 
+    rate_limiter = RateLimiter()
+
     @app.middleware("http")
-    async def add_security_headers(request, call_next):
+    async def rate_limit_and_security_headers(request, call_next):
+        client_host = request.client.host if request.client else "unknown"
+        path = request.url.path
+        if path.startswith("/api/"):
+            is_login = path == "/api/auth/login"
+            limit = cfg.login_rate_limit_per_minute if is_login else cfg.rate_limit_requests_per_minute
+            bucket = f"{client_host}:{'login' if is_login else 'api'}"
+            allowed, retry_after = rate_limiter.allow(bucket, limit=limit, window_seconds=60.0)
+            if not allowed:
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Rate limit exceeded. Try again shortly."},
+                    headers={"Retry-After": str(retry_after)},
+                )
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
@@ -433,6 +449,38 @@ def create_app(
             "inference_service": worker_stats.get("inference", {}),
         }
 
+    @app.get("/api/config/runtime")
+    def get_sanitized_runtime_config(
+        _user: dict[str, object] = Depends(require_viewer),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        """Return non-secret runtime settings for dashboard Config & Settings view."""
+        s = rt.settings
+        return {
+            "app_name": s.app_name,
+            "app_env": s.app_env,
+            "scale_profile": s.scale_profile,
+            "demo_mode": s.demo_mode,
+            "verification_interval_hours": s.verification_interval_hours,
+            "demo_verification_interval_seconds": s.demo_verification_interval_seconds,
+            "camera_sampling_interval_seconds": s.camera_sampling_interval_seconds,
+            "camera_frame_width": s.camera_frame_width,
+            "camera_frame_height": s.camera_frame_height,
+            "default_ingestion_backend": s.default_ingestion_backend,
+            "yolo_model_path": s.yolo_model_path,
+            "yolo_model_profile": s.yolo_model_profile,
+            "yolo_allow_coco_fallback": s.yolo_allow_coco_fallback,
+            "cv_device": s.cv_device,
+            "confidence_threshold": s.confidence_threshold,
+            "iou_threshold": s.iou_threshold,
+            "detection_confirmation_frames": s.detection_confirmation_frames,
+            "inference_workers": s.inference_workers,
+            "inference_batch_size": s.inference_batch_size,
+            "frame_queue_max_size": s.frame_queue_max_size,
+            "max_upload_mb": s.max_upload_mb,
+            "rate_limit_requests_per_minute": s.rate_limit_requests_per_minute,
+        }
+
     @app.get("/api/infrastructure/status")
     def infrastructure_status(
         _user: dict[str, object] = Depends(require_viewer),
@@ -614,6 +662,12 @@ def create_app(
         uploads_dir.mkdir(parents=True, exist_ok=True)
         dest = uploads_dir / safe_name
         content = await file.read()
+        max_bytes = int(rt.settings.max_upload_mb) * 1024 * 1024
+        if len(content) > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Uploaded file exceeds maximum allowed size of {rt.settings.max_upload_mb} MB.",
+            )
         dest.write_bytes(content)
 
         registered = None
@@ -771,6 +825,8 @@ def create_app(
         )
         if updated is None:
             raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found.")
+        if updated.get("assigned_to"):
+            rt.notification_service.notify_incident_assigned(updated, str(updated["assigned_to"]))
         _audit(rt, operator, "assign_incident", "incident", incident_id, {"assigned_to": updated.get("assigned_to")})
         return updated
 
@@ -896,6 +952,24 @@ def create_app(
             return updated
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/notifications/in-app")
+    def list_in_app_notifications(
+        limit: int = Query(default=25, ge=1, le=200),
+        _user: dict[str, object] = Depends(require_viewer),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        items = rt.notification_service.list_notifications()[:limit]
+        high_prio = [n for n in items if "HIGH PRIORITY" in str(n.get("subject", "")) or "ALERT" in str(n.get("subject", ""))]
+        return {"count": len(items), "high_priority_count": len(high_prio), "items": items}
+
+    @app.get("/api/reports/digest")
+    def get_digest_report(
+        period: str = Query(default="daily"),
+        _user: dict[str, object] = Depends(require_viewer),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        return rt.notification_service.generate_digest_report(period=period)
 
     return app
 

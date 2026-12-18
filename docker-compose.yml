@@ -135,6 +135,34 @@ services:
       REDIS_URL: redis://redis:6379/0
     command: ["python", "scripts/run_task_worker.py"]
 
+  ai_worker:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-cityscan}:${POSTGRES_PASSWORD:-change-me-postgres-password}@postgres:5432/${POSTGRES_DB:-cityscan}
+      REDIS_URL: redis://redis:6379/0
+    volumes:
+      - ./models:/app/models
+    command: ["python", "scripts/run_ai_worker.py"]
+
+  reverse_proxy:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/cityscan.conf:/etc/nginx/conf.d/default.conf:ro
+    profiles: ["proxy"]
+
 volumes:
   cityscan_pgdata:
   cityscan_redis:

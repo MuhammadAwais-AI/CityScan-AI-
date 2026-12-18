@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     admin_password: str = "cityscan-admin"
     auth_secret_key: str = "change-this-cityscan-secret-key-before-deployment"
     auth_token_ttl_minutes: int = Field(default=480, ge=5)
+    rate_limit_requests_per_minute: int = Field(default=300, ge=10)
+    login_rate_limit_per_minute: int = Field(default=20, ge=3)
+    max_upload_mb: int = Field(default=100, ge=1)
 
     # Database (PostgreSQL in production, SQLite fallback for local dev/demo)
     database_url: str = "sqlite:///./data/cityscan.db"
@@ -69,6 +72,9 @@ class Settings(BaseSettings):
 
     # Computer Vision (YOLO + OpenCV)
     yolo_model_path: str = "./models/garbage_detector.pt"
+    yolo_model_profile: str = "cleanliness_custom"  # cleanliness_custom | coco_general
+    yolo_allow_coco_fallback: bool = False
+    yolo_coco_model_name: str = "yolo11n.pt"
     cv_device: str = "cpu"
     confidence_threshold: float = Field(default=0.45, ge=0.0, le=1.0)
     iou_threshold: float = Field(default=0.45, ge=0.0, le=1.0)

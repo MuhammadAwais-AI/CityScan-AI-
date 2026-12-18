@@ -43,6 +43,7 @@ data/evidence/*
 data/uploads/*
 !data/uploads/.gitkeep
 data/benchmarks/
+data/backups/
 *.mp4
 *.avi
 *.mov

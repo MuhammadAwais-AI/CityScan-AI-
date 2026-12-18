@@ -26,6 +26,7 @@ import threading
 import time
 from typing import Any
 
+import cv2
 import numpy as np
 import psutil
 
@@ -105,6 +106,7 @@ class _SyntheticCapture:
 @dataclass
 class StreamBenchmarkRow:
     stream_count: int
+    successful_connections: int
     worker_pool_size: int
     inference_workers: int
     duration_seconds: float
@@ -125,6 +127,7 @@ class StreamBenchmarkRow:
     process_rss_mb: float
     gpu_percent: float | None
     camera_recovery_ms: float | None
+    worker_failures: int
     errors: int
     stable: bool
     notes: str
@@ -368,6 +371,7 @@ def benchmark_tier(
             st.disconnect()
 
     recovery_ms = _measure_camera_recovery(template)
+    connected_count = len(streams)
     del streams
     del template
     gc.collect()
@@ -380,13 +384,15 @@ def benchmark_tier(
     vm = psutil.virtual_memory()
     gpu_pct = _sample_gpu_utilization()
 
-    stable = error_count == 0 and avg_ram_pct < 90.0
+    worker_failures = error_count + int(stats["failed_batches"])
+    stable = worker_failures == 0 and avg_ram_pct < 90.0
     notes = "Simulated frame pipeline"
     if drop_rate > 10.0:
         notes += f"; backpressure drop rate {drop_rate}% under load"
 
     return StreamBenchmarkRow(
         stream_count=stream_count,
+        successful_connections=connected_count,
         worker_pool_size=pool_size,
         inference_workers=inference_workers,
         duration_seconds=round(duration_seconds, 2),
@@ -407,10 +413,76 @@ def benchmark_tier(
         process_rss_mb=peak_rss,
         gpu_percent=gpu_pct,
         camera_recovery_ms=recovery_ms,
-        errors=error_count + int(stats["failed_batches"]),
+        worker_failures=worker_failures,
+        errors=worker_failures,
         stable=stable,
         notes=notes,
     )
+
+
+def render_performance_charts(rows: list[dict[str, Any]], output_path: Path) -> Path | None:
+    """Render a 3-panel performance chart PNG (Throughput, Latency, CPU & Queue) via OpenCV."""
+    if not rows:
+        return None
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    w, h = 1260, 420
+    canvas = np.full((h, w, 3), (24, 17, 11), dtype=np.uint8)  # dark navy BGR
+
+    panels = [
+        ("Throughput (FPS)", "throughput_fps", (248, 189, 56), (40, 20, 400, 380)),
+        ("Avg Inference Latency (ms)", "avg_latency_ms", (94, 197, 34), (440, 20, 400, 380)),
+        ("Host CPU Utilization (%)", "cpu_percent", (11, 158, 245), (840, 20, 400, 380)),
+    ]
+
+    for title, metric, color, (px, py, pw, ph) in panels:
+        cv2.rectangle(canvas, (px, py), (px + pw, py + ph), (46, 35, 23), -1)
+        cv2.rectangle(canvas, (px, py), (px + pw, py + ph), (86, 52, 37), 1)
+        cv2.putText(canvas, title, (px + 14, py + 28), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (240, 232, 226), 1, cv2.LINE_AA)
+
+        vals = [float(r.get(metric) or 0.0) for r in rows]
+        max_val = max(vals) if max(vals) > 0 else 1.0
+        chart_left = px + 36
+        chart_right = px + pw - 20
+        chart_bottom = py + ph - 48
+        chart_top = py + 55
+        usable_w = max(1, chart_right - chart_left)
+        usable_h = max(1, chart_bottom - chart_top)
+        cv2.line(canvas, (chart_left, chart_bottom), (chart_right, chart_bottom), (110, 95, 80), 1)
+        cv2.line(canvas, (chart_left, chart_top), (chart_left, chart_bottom), (110, 95, 80), 1)
+
+        n = len(rows)
+        slot_w = usable_w / max(1, n)
+        bar_w = max(14, int(slot_w * 0.55))
+        for idx, (row, val) in enumerate(zip(rows, vals)):
+            cx = int(chart_left + idx * slot_w + slot_w / 2)
+            bh = int((val / max_val) * usable_h)
+            x1 = cx - bar_w // 2
+            x2 = cx + bar_w // 2
+            y1 = chart_bottom - bh
+            cv2.rectangle(canvas, (x1, y1), (x2, chart_bottom), color, -1)
+            cv2.putText(
+                canvas,
+                f"{val:.1f}",
+                (max(chart_left, x1 - 4), max(chart_top - 4, y1 - 6)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.38,
+                (235, 235, 235),
+                1,
+                cv2.LINE_AA,
+            )
+            cv2.putText(
+                canvas,
+                f"{row['stream_count']}c",
+                (max(chart_left, cx - 12), chart_bottom + 20),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.42,
+                (180, 170, 155),
+                1,
+                cv2.LINE_AA,
+            )
+
+    cv2.imwrite(str(output_path), canvas)
+    return output_path
 
 
 def render_markdown_report(
@@ -467,6 +539,18 @@ def render_markdown_report(
             f"- **Estimated Safe Streams on Single CPU Worker @ 0.2 FPS sampling (5s interval):** `{probe.get('estimated_max_streams_at_0_2_fps')}`",
             f"- **Note:** {probe.get('note')}",
             "",
+        ]
+    )
+    summary = payload.get("summary", {})
+    lines.extend(
+        [
+            "",
+            "## Capacity Assessment & 100-Stream Infrastructure Recommendation",
+            "",
+            f"- **Max Stable Simulated Stream Tier Tested:** `{summary.get('max_stable_simulated_streams', 'N/A')}` streams",
+            f"- **Estimated Safe Live CPU Streams (@ 5s / 0.2 FPS sampling, single worker):** `{probe.get('estimated_max_streams_at_0_2_fps', 'N/A')}` (untrained forward pass baseline only; RTSP H.264 decode adds extra CPU load)",
+            f"- **Recommended Production Infrastructure for 100 Real RTSP Streams:** {summary.get('recommended_100cam_infra', 'MediaMTX RTSP relay + 2x NVIDIA L4/T4 GPU inference nodes + 16-vCPU/32GB host + PostgreSQL + Redis + MinIO.')}",
+            "",
             "## Reproducing This Benchmark",
             "",
             "```bash",
@@ -505,6 +589,17 @@ def run_benchmark_suite(args: argparse.Namespace) -> dict[str, Any]:
         else _run_yolo_cpu_probe(settings, args.width, args.height)
     )
 
+    stable_tiers = [r["stream_count"] for r in rows if r["stable"]]
+    max_stable = max(stable_tiers) if stable_tiers else 0
+    summary = {
+        "max_stable_simulated_streams": max_stable,
+        "recommended_100cam_infra": (
+            "100 live RTSP streams @ 5s-10s sampling require MediaMTX RTSP proxy, "
+            "PostgreSQL 16, Redis 7, MinIO, 16+ CPU cores for FFmpeg decode, "
+            "and 1-2 NVIDIA T4/L4 GPUs (or multi-node GPU workers) for YOLO inference."
+        ),
+    }
+
     payload: dict[str, Any] = {
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "host": {
@@ -527,6 +622,7 @@ def run_benchmark_suite(args: argparse.Namespace) -> dict[str, Any]:
             "target_fps_per_cam": args.target_fps,
             "simulated_inference_ms": args.sim_infer_ms,
         },
+        "summary": summary,
         "yolo_cpu_probe": probe,
         "results": rows,
     }
@@ -535,6 +631,14 @@ def run_benchmark_suite(args: argparse.Namespace) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     json_path = out_dir / "benchmark_results.json"
     csv_path = out_dir / "benchmark_results.csv"
+
+    chart_path = render_performance_charts(rows, out_dir / "benchmark_performance.png")
+    if chart_path is not None:
+        payload["chart_path"] = str(chart_path)
+    if args.chart_out:
+        extra_chart = render_performance_charts(rows, Path(args.chart_out))
+        if extra_chart is not None:
+            payload["docs_chart_path"] = str(extra_chart)
 
     json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
@@ -581,6 +685,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=str,
         default=str(PROJECT_ROOT / "BENCHMARK_REPORT.md"),
         help="Output path for Markdown summary report.",
+    )
+    parser.add_argument(
+        "--chart-out",
+        type=str,
+        default=str(PROJECT_ROOT / "docs" / "images" / "benchmark_performance.png"),
+        help="Output path for PNG performance chart.",
     )
     return parser.parse_args(argv)
 
