@@ -1,0 +1,17 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.git/
+.env
+cameras.json
+data/cityscan.db*
+data/evidence/*
+!data/evidence/.gitkeep
+data/uploads/*
+!data/uploads/.gitkeep
+models/*.pt
+models/*.onnx
+logs/
+*.log

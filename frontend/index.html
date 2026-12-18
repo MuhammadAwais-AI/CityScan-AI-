@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CityScan AI — Smart-City Cleanliness Command Center</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Admin Login View -->
+  <section id="login-view" class="login-shell">
+    <div class="login-card">
+      <div class="brand-row">
+        <div class="brand-badge">CS</div>
+        <div>
+          <h1>CityScan AI</h1>
+          <p class="muted">Autonomous Cleanliness Monitoring &amp; 24h Verification</p>
+        </div>
+      </div>
+      <form id="login-form" class="stack">
+        <label>
+          <span>Administrator Username</span>
+          <input type="text" id="login-username" value="admin" required autocomplete="username" />
+        </label>
+        <label>
+          <span>Password</span>
+          <input type="password" id="login-password" required autocomplete="current-password" placeholder="Enter admin password" />
+        </label>
+        <div id="login-error" class="alert-banner hidden"></div>
+        <button type="submit" class="btn btn-primary full-width">Sign In to Command Center</button>
+      </form>
+      <p class="hint">Protected administration console. Camera RTSP passwords remain masked at all times.</p>
+    </div>
+  </section>
+
+  <!-- Main Dashboard Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand-badge">CS</div>
+        <div>
+          <div class="brand-title">CityScan AI</div>
+          <div id="mode-pill" class="pill pill-info">Checking...</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" id="nav-list">
+        <button class="nav-item active" data-tab="overview">Overview</button>
+        <button class="nav-item" data-tab="live">Live Monitoring</button>
+        <button class="nav-item" data-tab="incidents">Incidents &amp; Gallery</button>
+        <button class="nav-item" data-tab="map">Incident Map</button>
+        <button class="nav-item" data-tab="verifications">24h Verification</button>
+        <button class="nav-item" data-tab="notifications">Alerts &amp; Config</button>
+        <button class="nav-item" data-tab="cameras">Camera Management</button>
+        <button class="nav-item" data-tab="health">System Health</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="worker-status-chip" class="status-chip">Worker: --</div>
+        <button id="logout-btn" class="btn btn-ghost full-width">Sign Out</button>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div>
+          <h2 id="page-title">Overview Dashboard</h2>
+          <p id="page-subtitle" class="muted">Real-time smart-city monitoring, AI detection, and 24-hour resolution verification</p>
+        </div>
+        <div class="topbar-actions">
+          <button id="toggle-worker-btn" class="btn btn-secondary">Start Monitoring</button>
+          <button id="refresh-btn" class="btn btn-primary">Refresh</button>
+        </div>
+      </header>
+
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- TAB: OVERVIEW -->
+      <section id="tab-overview" class="tab-panel active">
+        <div class="kpi-grid" id="overview-kpis"></div>
+        <div class="two-col">
+          <div class="card">
+            <h3>Incidents by Category</h3>
+            <div id="category-bars" class="bar-list"></div>
+          </div>
+          <div class="card">
+            <h3>Incidents by Status</h3>
+            <div id="status-bars" class="bar-list"></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Recent Incidents</h3>
+          <div id="overview-recent-incidents" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB: LIVE MONITORING -->
+      <section id="tab-live" class="tab-panel">
+        <div class="card">
+          <div class="card-head">
+            <h3>Live &amp; Simulated Camera Feeds</h3>
+            <span class="muted">Previews auto-refresh every 5s without blocking backend sampling</span>
+          </div>
+          <div id="live-camera-grid" class="camera-grid"></div>
+        </div>
+      </section>
+
+      <!-- TAB: INCIDENTS & EVIDENCE GALLERY -->
+      <section id="tab-incidents" class="tab-panel">
+        <div class="card">
+          <h3>Filter &amp; Export Reports</h3>
+          <form id="incident-filter-form" class="filter-row">
+            <select id="filter-status">
+              <option value="">All Statuses</option>
+              <option value="New">New</option>
+              <option value="Reported">Reported</option>
+              <option value="In Progress">In Progress</option>
+              <option value="Resolved">Resolved</option>
+              <option value="Reopened">Reopened</option>
+            </select>
+            <select id="filter-category">
+              <option value="">All Categories</option>
+              <option value="street_litter">Street Litter</option>
+              <option value="garbage_accumulation">Garbage Accumulation</option>
+              <option value="overflowing_dustbin">Overflowing Dustbin</option>
+              <option value="road_damage">Road Damage</option>
+              <option value="waterlogging">Waterlogging</option>
+              <option value="visible_smoke">Visible Smoke</option>
+              <option value="visible_dust_cloud">Visible Dust Cloud</option>
+            </select>
+            <input type="date" id="filter-start-date" title="Start Date" />
+            <input type="date" id="filter-end-date" title="End Date" />
+            <button type="submit" class="btn btn-primary">Apply</button>
+            <button type="button" id="export-csv-btn" class="btn btn-secondary">Export CSV</button>
+            <button type="button" id="export-json-btn" class="btn btn-secondary">Export JSON</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h3>Evidence Gallery</h3>
+          <div id="evidence-gallery" class="gallery-grid"></div>
+        </div>
+      </section>
+
+      <!-- TAB: MAP -->
+      <section id="tab-map" class="tab-panel">
+        <div class="card">
+          <h3>Location-Based Incident &amp; Camera Map</h3>
+          <p class="muted">Geo-referenced cameras and active/resolved incidents (cameras without GPS coordinates appear in the coordinate table below).</p>
+          <div id="geo-map-container" class="geo-map"></div>
+          <div id="geo-table" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB: 24-HOUR VERIFICATION -->
+      <section id="tab-verifications" class="tab-panel">
+        <div class="card">
+          <h3>Scheduled 24-Hour Verification Jobs &amp; Countdowns</h3>
+          <div id="scheduled-jobs-table" class="table-wrap"></div>
+        </div>
+        <div class="card">
+          <h3>Verification Audit History</h3>
+          <div id="verification-history-table" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB: NOTIFICATIONS -->
+      <section id="tab-notifications" class="tab-panel">
+        <div class="two-col">
+          <div class="card">
+            <h3>Administrator Notification Settings</h3>
+            <form id="notif-config-form" class="stack">
+              <label class="checkbox-row">
+                <input type="checkbox" id="cfg-enabled" />
+                <span>Notifications Enabled</span>
+              </label>
+              <label>
+                <span>Delivery Mode</span>
+                <select id="cfg-mode">
+                  <option value="auto">Auto (SMTP if configured, else Simulated)</option>
+                  <option value="simulated">Simulated Only (Safe Dev/Demo)</option>
+                  <option value="smtp">SMTP Email Only</option>
+                </select>
+              </label>
+              <label>
+                <span>Authority Email Recipients (comma-separated)</span>
+                <input type="text" id="cfg-emails" placeholder="authority@city.gov, sanitation@city.gov" />
+              </label>
+              <label class="checkbox-row"><input type="checkbox" id="cfg-new" /><span>Alert on New Incident</span></label>
+              <label class="checkbox-row"><input type="checkbox" id="cfg-unresolved" /><span>Alert on Unresolved 24h Verification</span></label>
+              <label class="checkbox-row"><input type="checkbox" id="cfg-resolved" /><span>Notify on Resolved Verification</span></label>
+              <label class="checkbox-row"><input type="checkbox" id="cfg-offline" /><span>Alert on Camera Offline</span></label>
+              <label class="checkbox-row"><input type="checkbox" id="cfg-verfail" /><span>Alert on Verification Failure</span></label>
+              <button type="submit" class="btn btn-primary">Save Notification Settings</button>
+            </form>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h3>Alert &amp; Notification History</h3>
+              <button id="retry-failed-notifs-btn" class="btn btn-secondary">Retry Failed</button>
+            </div>
+            <div id="notifications-table" class="table-wrap"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: CAMERAS -->
+      <section id="tab-cameras" class="tab-panel">
+        <div class="two-col">
+          <div class="card">
+            <h3>Add Live RTSP / Webcam / Local Source</h3>
+            <form id="add-camera-form" class="stack">
+              <label><span>Camera ID</span><input type="text" id="cam-id" placeholder="cam-market-01" required /></label>
+              <label><span>Camera Name</span><input type="text" id="cam-name" placeholder="Market Gate North" required /></label>
+              <label><span>Source (RTSP URL, Webcam index e.g. 0, or file path)</span><input type="text" id="cam-source" placeholder="rtsp://user:pass@192.168.1.50:554/stream1" required /></label>
+              <label><span>Location</span><input type="text" id="cam-location" placeholder="Ward 4 Market Square" required /></label>
+              <div class="two-col">
+                <label><span>Camera Group</span><input type="text" id="cam-group" value="default" placeholder="ward-4" /></label>
+                <label><span>Sampling Interval (s)</span><input type="number" step="0.5" min="0.5" id="cam-interval" value="5" /></label>
+              </div>
+              <label>
+                <span>Ingestion Backend</span>
+                <select id="cam-backend">
+                  <option value="auto">Auto (MediaMTX / FFmpeg / GStreamer / OpenCV)</option>
+                  <option value="opencv" selected>OpenCV (Default Fallback)</option>
+                  <option value="ffmpeg">FFmpeg Subprocess</option>
+                  <option value="gstreamer">GStreamer</option>
+                  <option value="mediamtx">MediaMTX Relay</option>
+                </select>
+              </label>
+              <div class="two-col">
+                <label><span>Latitude (optional)</span><input type="number" step="any" id="cam-lat" placeholder="28.6139" /></label>
+                <label><span>Longitude (optional)</span><input type="number" step="any" id="cam-lon" placeholder="77.2090" /></label>
+              </div>
+              <button type="submit" class="btn btn-primary">Add Camera</button>
+            </form>
+          </div>
+          <div class="card">
+            <h3>Upload Demo Video (Simulated CCTV Mode)</h3>
+            <form id="upload-video-form" class="stack">
+              <label><span>Video File (.mp4, .avi, .mov, .mkv)</span><input type="file" id="upload-file" accept=".mp4,.avi,.mov,.mkv,.webm" required /></label>
+              <label><span>Simulated Camera ID</span><input type="text" id="upload-cam-id" value="demo-street-01" required /></label>
+              <label><span>Camera Name</span><input type="text" id="upload-cam-name" value="Simulated Street Feed" required /></label>
+              <label><span>Location Label</span><input type="text" id="upload-cam-location" value="Hackathon Demo Street" required /></label>
+              <button type="submit" class="btn btn-secondary">Upload &amp; Register Simulated Camera</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Configured Cameras</h3>
+          <div id="cameras-table" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB: SYSTEM HEALTH -->
+      <section id="tab-health" class="tab-panel">
+        <div id="health-cards" class="kpi-grid"></div>
+        <div class="two-col">
+          <div class="card">
+            <h3>Infrastructure Status (DB · Redis · Storage · Ingestion)</h3>
+            <div id="infra-status-table" class="table-wrap"></div>
+          </div>
+          <div class="card">
+            <h3>Deployment Scale Profiles (4–100 Cameras)</h3>
+            <div id="scale-profiles-table" class="table-wrap"></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Recent Security Audit Logs</h3>
+          <div id="audit-logs-table" class="table-wrap"></div>
+        </div>
+        <div class="card">
+          <h3>Diagnostics &amp; Hardware Status</h3>
+          <pre id="health-json" class="code-box"></pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Incident Detail & Verification Modal -->
+  <div id="incident-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="modal-inc-title">Incident Details</h3>
+        <button id="modal-close-btn" class="btn btn-ghost">Close</button>
+      </div>
+      <div id="modal-inc-body"></div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

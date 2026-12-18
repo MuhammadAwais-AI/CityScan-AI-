@@ -1,0 +1,12 @@
+# MediaMTX RTSP relay configuration for CityScan AI
+# Place real camera credentials in environment variables or override this file locally.
+logLevel: info
+rtspAddress: :8554
+protocols: [tcp]
+readTimeout: 10s
+writeTimeout: 10s
+
+paths:
+  all_others:
+    # Dynamic/on-demand paths can be added per camera ID (see GET /api/ingestion/mediamtx-config)
+    sourceOnDemand: yes

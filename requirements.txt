@@ -1,0 +1,29 @@
+# --- Computer Vision & AI ---
+# Note: On CPU-only systems (no NVIDIA GPU / CUDA), install CPU PyTorch wheels first:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+ultralytics
+opencv-python
+numpy
+pillow
+
+# --- Backend (FastAPI) & System Metrics ---
+fastapi
+uvicorn[standard]
+pydantic
+pydantic-settings
+python-multipart
+python-dotenv
+psutil
+
+# --- Database & Migrations (PostgreSQL + SQLite fallback) ---
+sqlalchemy
+alembic
+psycopg2-binary
+
+# --- Distributed Queue, Cache & Object Storage ---
+redis
+boto3
+
+# --- Testing & HTTP Client ---
+httpx
+pytest

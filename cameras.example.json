@@ -1,0 +1,31 @@
+[
+  {
+    "id": "cam-01",
+    "name": "Market Gate North",
+    "source_type": "rtsp",
+    "rtsp_url": "rtsp://admin:${CAM_01_PASSWORD}@192.168.1.50:554/stream1",
+    "location": "Main Market Gate",
+    "camera_group": "market-ward",
+    "latitude": 28.6139,
+    "longitude": 77.2090,
+    "target_fps": 1.0,
+    "sampling_interval_seconds": 5.0,
+    "frame_width": 640,
+    "frame_height": 480,
+    "ingestion_backend": "auto",
+    "is_active": false
+  },
+  {
+    "id": "demo-street-01",
+    "name": "Simulated Street Demo",
+    "source_type": "simulated",
+    "rtsp_url": "./data/uploads/sample_street.mp4",
+    "location": "Hackathon Demo Feed",
+    "camera_group": "demo",
+    "latitude": null,
+    "longitude": null,
+    "sampling_interval_seconds": 5.0,
+    "ingestion_backend": "opencv",
+    "is_active": false
+  }
+]
