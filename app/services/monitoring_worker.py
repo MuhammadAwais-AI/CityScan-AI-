@@ -10,9 +10,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+import cv2
+
 from app.config import Settings, get_settings
 from app.cv_engine.camera_stream import FramePacket
-from app.cv_engine.detector import BaseDetector, Detection, create_detector
+from app.cv_engine.detector import BaseDetector, Detection, create_detector, draw_detections
 from app.cv_engine.inference_service import SharedInferenceService
 from app.security import redact_credentials
 from app.services.camera_manager import CameraManager
@@ -419,6 +421,25 @@ class MonitoringWorker:
         detections: list[Detection],
     ) -> dict[str, int]:
         counts = {"detections": len(detections), "incidents_created": 0, "duplicates_suppressed": 0}
+        try:
+            cam_label = (
+                f"{packet.camera_id} [SIMULATED CCTV]"
+                if packet.is_simulated
+                else packet.camera_id
+            )
+            annotated = draw_detections(
+                packet.frame,
+                detections,
+                camera_id=cam_label,
+                captured_at=packet.captured_at,
+                extra_label=f"Detections:{len(detections)}",
+            )
+            ok_enc, buf = cv2.imencode(".jpg", annotated)
+            if ok_enc:
+                self._camera_manager.update_annotated_preview(packet.camera_id, buf.tobytes())
+        except Exception as exc:
+            logger.debug("Annotated preview update skipped for %s: %s", packet.camera_id, exc)
+
         if detections:
             logger.info(
                 "Detected %d issue(s) on camera=%s location=%r (simulated=%s).",

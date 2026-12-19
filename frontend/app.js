@@ -2,6 +2,11 @@ const state = {
   token: sessionStorage.getItem("cityscan_token") || "",
   activeTab: "overview",
   refreshTimer: null,
+  galleryMode: "both",
+  formDirty: false,
+  modalOpen: false,
+  allTeams: [],
+  allDepts: [],
 };
 
 const TAB_TITLES = {
@@ -10,11 +15,12 @@ const TAB_TITLES = {
   incidents: ["Incidents & Evidence Gallery", "Filter incidents, inspect evidence, manage lifecycle statuses, and export reports"],
   map: ["Location-Based Incident Map", "Spatial distribution of monitored cameras and reported incidents"],
   verifications: ["24-Hour Verification History", "Persistent scheduled checks, countdown timers, retries, and AI comparisons"],
-  notifications: ["Alerts & Notification Settings", "Authority delivery history, SMTP/simulated mode, and admin controls"],
+  notifications: ["Alerts & Notification Settings", "Authority delivery history, read/unread status, SMTP/simulated mode, and admin controls"],
   cameras: ["Camera Management", "Register RTSP cameras, webcams, or upload simulated street videos"],
-  users: ["User & Administrator Management", "Manage PBKDF2-protected RBAC accounts (admin, operator, viewer)"],
-  config: ["Reports & System Settings", "Daily/weekly cleanliness digests and sanitized runtime configuration"],
-  health: ["System Health", "Background worker, scheduler, CPU/RAM/GPU metrics, and hardware capabilities"],
+  departments: ["Departments & Teams", "Municipal department routing, field teams, and workload tracking"],
+  users: ["User & Administrator Management", "Manage PBKDF2-protected RBAC accounts (5 municipal roles + activation/reset)"],
+  config: ["Reports & System Settings", "Detection thresholds, PDF/Excel/CSV digests, and sanitized runtime configuration"],
+  health: ["System Health", "Background worker, scheduler, CPU/RAM/Disk/GPU metrics, and hardware capabilities"],
 };
 
 function esc(val) {
@@ -42,16 +48,37 @@ function fmtCountdown(sec) {
 
 function statusPill(status) {
   const s = String(status || "").toLowerCase();
-  if (["connected", "resolved", "sent", "apparently_resolved", "completed"].includes(s)) {
+  if (["connected", "resolved", "verified resolved", "sent", "apparently_resolved", "completed", "healthy"].includes(s)) {
     return `<span class="pill pill-success">${esc(status)}</span>`;
   }
-  if (["reconnecting", "in progress", "reported", "pending", "simulated", "uncertain"].includes(s)) {
+  if (["reconnecting", "in progress", "assigned", "reported", "under review", "pending", "resolved — pending verification", "simulated", "uncertain"].includes(s)) {
     return `<span class="pill pill-warning">${esc(status)}</span>`;
   }
-  if (["offline", "error", "reopened", "failed", "still_present", "unverified", "camera_unavailable"].includes(s)) {
+  if (["offline", "error", "reopened", "failed", "still_present", "unverified", "camera_unavailable", "unable to verify", "rejected", "disconnected"].includes(s)) {
     return `<span class="pill pill-danger">${esc(status)}</span>`;
   }
-  return `<span class="pill pill-info">${esc(status)}</span>`;
+  if (["new", "detected"].includes(s)) {
+    return `<span class="pill pill-info">${esc(status)}</span>`;
+  }
+  return `<span class="pill pill-muted">${esc(status || "—")}</span>`;
+}
+
+function severityPill(severity) {
+  const s = String(severity || "medium").toLowerCase();
+  if (s === "critical") return `<span class="pill pill-danger">CRITICAL</span>`;
+  if (s === "high") return `<span class="pill pill-warning">HIGH</span>`;
+  if (s === "low") return `<span class="pill pill-muted">LOW</span>`;
+  return `<span class="pill pill-info">MEDIUM</span>`;
+}
+
+function isResolvedStatus(status) {
+  const s = String(status || "").toLowerCase();
+  return s === "resolved" || s === "verified resolved";
+}
+
+function closeIncidentModal() {
+  state.modalOpen = false;
+  document.getElementById("incident-modal").classList.add("hidden");
 }
 
 function showToast(msg, isError = false) {
@@ -111,8 +138,13 @@ function showApp() {
   loadAllActive();
   if (!state.refreshTimer) {
     state.refreshTimer = setInterval(() => {
-      if (state.token) loadAllActive();
-    }, 5000);
+      if (!state.token || state.modalOpen) return;
+      // Avoid overwriting form inputs while user is editing notification or threshold settings
+      if (state.activeTab === "notifications" || state.activeTab === "config") return;
+      const ae = document.activeElement;
+      if (ae && ["INPUT", "SELECT", "TEXTAREA"].includes(ae.tagName)) return;
+      loadAllActive({ background: true });
+    }, 8000);
   }
 }
 
@@ -156,9 +188,9 @@ function switchTab(tab) {
   loadAllActive();
 }
 
-async function loadAllActive() {
+async function loadAllActive(opts = {}) {
   const refreshBtn = document.getElementById("refresh-btn");
-  if (refreshBtn) {
+  if (refreshBtn && !opts.background) {
     refreshBtn.disabled = true;
     refreshBtn.textContent = "Syncing...";
   }
@@ -172,13 +204,14 @@ async function loadAllActive() {
     else if (state.activeTab === "verifications") await renderVerifications();
     else if (state.activeTab === "notifications") await renderNotifications();
     else if (state.activeTab === "cameras") await renderCameras();
+    else if (state.activeTab === "departments") await renderDepartments();
     else if (state.activeTab === "users") await renderUsers();
     else if (state.activeTab === "config") await renderConfigAndReports();
     else if (state.activeTab === "health") await renderHealth();
   } catch (err) {
-    showToast(err.message, true);
+    if (!opts.background) showToast(err.message, true);
   } finally {
-    if (refreshBtn) {
+    if (refreshBtn && !opts.background) {
       refreshBtn.disabled = false;
       refreshBtn.textContent = "Refresh";
     }
@@ -234,12 +267,14 @@ function renderBars(containerId, countsObj, total) {
 
 async function renderOverview(overview) {
   const infer = (overview.worker && overview.worker.inference) || {};
+  const dets = overview.detections || {};
   const kpis = [
-    ["Total Cameras", overview.cameras.total, `${overview.cameras.connected} connected / ${overview.cameras.disconnected} disconnected`],
-    ["Active Incidents", overview.incidents.pending, `${overview.incidents.reopened} reopened`],
-    ["Resolved Incidents", overview.incidents.resolved, `${overview.incidents.total} total detected`],
-    ["Pending 24h Checks", overview.verifications.pending_jobs, `${overview.verifications.total_jobs} total scheduled`],
-    ["AI Workers & FPS", `${infer.worker_count || 0} worker(s)`, `${infer.throughput_fps ?? 0} FPS · Model: ${overview.worker.detector_ready ? overview.worker.detector_model : "Unconfigured"}`],
+    ["Detected Potholes", dets.pothole_count ?? (overview.incidents.potholes || 0), "Road damage detections/incidents"],
+    ["Detected Garbage", dets.garbage_count ?? (overview.incidents.garbage || 0), "Urban garbage & litter detections"],
+    ["Active Incidents", overview.incidents.pending, `${overview.incidents.resolved} resolved · ${overview.incidents.reopened} reopened`],
+    ["Cameras (Sim / Real)", `${overview.cameras.connected}/${overview.cameras.total}`, `${overview.cameras.simulated || 0} SIMULATED CCTV · ${overview.cameras.real || 0} real`],
+    ["Pending 24h Checks", overview.verifications.pending_jobs, `${overview.verifications.total_jobs} scheduled verification(s)`],
+    ["Model & Avg Conf.", overview.worker.detector_ready ? overview.worker.detector_model : "Unconfigured", `Avg Conf: ${((dets.avg_confidence || 0) * 100).toFixed(1)}% · ${dets.processing_fps ?? infer.throughput_fps ?? 0} FPS`],
   ];
   document.getElementById("overview-kpis").innerHTML = kpis
     .map(
@@ -255,6 +290,63 @@ async function renderOverview(overview) {
   renderBars("category-bars", overview.incidents.by_category, overview.incidents.total);
   renderBars("status-bars", overview.incidents.by_status, overview.incidents.total);
 
+  try {
+    const analytics = await api("/api/analytics/summary");
+    const ch = analytics.charts || {};
+    const totInc = analytics.totals ? analytics.totals.total_incidents : overview.incidents.total;
+    const totVer = analytics.verifications ? analytics.verifications.total_records : 0;
+    renderBars("department-bars", ch.by_department || {}, totInc);
+    renderBars("verification-bars", ch.verification_outcomes || {}, totVer);
+    renderBars("timeline-bars", ch.over_time || {}, totInc);
+    const dpEl = document.getElementById("dept-perf-table");
+    if (dpEl) {
+      const rows = analytics.department_performance || [];
+      dpEl.innerHTML = rows.length
+        ? `<table><thead><tr><th>Department</th><th>Total</th><th>Active</th><th>Resolved</th><th>Critical</th><th>Rate</th></tr></thead><tbody>
+            ${rows.map((r) => `<tr><td><strong>${esc(r.department_name)}</strong></td><td>${r.total}</td><td>${r.active}</td><td>${r.resolved}</td><td>${r.critical}</td><td>${r.resolution_rate_pct}%</td></tr>`).join("")}
+          </tbody></table>`
+        : `<p class="muted">No department data available.</p>`;
+    }
+  } catch (_) {}
+
+  const classMap = dets.class_names || {};
+  const classText = Object.keys(classMap).length
+    ? Object.entries(classMap).map(([id, name]) => `${id}: ${name}`).join(", ")
+    : "None loaded";
+  const modelInfoEl = document.getElementById("overview-model-info");
+  if (modelInfoEl) {
+    modelInfoEl.innerHTML = `
+      <table>
+        <tbody>
+          <tr><th>Status</th><td>${statusPill(dets.model_ready ? "connected" : "disconnected")}</td><th>Model</th><td><code>${esc(dets.model_name || "unconfigured")}</code></td></tr>
+          <tr><th>Weights Path</th><td><code>${esc(dets.model_path || "N/A")}</code></td><th>Size / Load</th><td>${dets.model_size_mb != null ? esc(dets.model_size_mb) + " MB" : "N/A"} · ${dets.load_time_seconds != null ? esc(dets.load_time_seconds) + "s" : "N/A"}</td></tr>
+          <tr><th>Device</th><td>${esc(dets.device || "cpu")}</td><th>Processing FPS</th><td>${esc(dets.processing_fps ?? infer.throughput_fps ?? 0)} FPS</td></tr>
+          <tr><th>Classes (${esc(dets.num_classes || 0)})</th><td colspan="3">${esc(classText)}</td></tr>
+        </tbody>
+      </table>`;
+  }
+
+  const recentDetsEl = document.getElementById("overview-recent-detections");
+  if (recentDetsEl) {
+    const rList = overview.recent_detections || [];
+    recentDetsEl.innerHTML = rList.length
+      ? `<table>
+          <thead><tr><th>Class</th><th>Category</th><th>Confidence</th><th>Camera</th><th>Model</th><th>Detected (Local)</th></tr></thead>
+          <tbody>
+            ${rList.map((d) => `
+              <tr>
+                <td><strong>${esc(d.label)}</strong></td>
+                <td>${esc(d.category)}</td>
+                <td>${(Number(d.confidence) * 100).toFixed(1)}%</td>
+                <td>${esc(d.camera_id)}</td>
+                <td><code>${esc(d.model_name)}</code></td>
+                <td>${esc(fmtLocal(d.detected_at))}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>`
+      : `<p class="muted">No model detections recorded yet.</p>`;
+  }
+
   const incidents = await api("/api/incidents");
   const recent = incidents.slice(0, 6);
   document.getElementById("overview-recent-incidents").innerHTML = renderIncidentTable(recent);
@@ -264,17 +356,19 @@ function renderIncidentTable(items) {
   if (!items.length) return `<p class="muted">No incidents recorded yet.</p>`;
   return `
     <table>
-      <thead><tr><th>ID</th><th>Camera</th><th>Location</th><th>Category</th><th>Conf.</th><th>Status</th><th>Created (Local)</th><th>Action</th></tr></thead>
+      <thead><tr><th>ID</th><th>Source</th><th>Location</th><th>Category</th><th>Severity</th><th>Conf.</th><th>Assigned</th><th>Status</th><th>Created (Local)</th><th>Action</th></tr></thead>
       <tbody>
         ${items
           .map(
             (i) => `
           <tr>
-            <td><code>${esc(i.id)}</code></td>
-            <td>${esc(i.camera_id)} ${i.is_simulated ? '<span class="pill pill-sim">SIM</span>' : ""}</td>
+            <td><code class="code-sm">${esc(i.id)}</code></td>
+            <td>${esc(i.camera_id)} ${i.is_simulated ? '<span class="pill pill-sim">SIM</span>' : '<span class="pill pill-real">LIVE</span>'}</td>
             <td>${esc(i.location)}</td>
-            <td>${esc(i.category)}</td>
-            <td>${Number(i.confidence).toFixed(2)}</td>
+            <td>${esc(i.detection_class || i.category)}</td>
+            <td>${severityPill(i.severity)}</td>
+            <td>${(Number(i.confidence) * 100).toFixed(1)}%</td>
+            <td>${esc(i.assigned_to || i.team_name || i.department_name || "Unassigned")}</td>
             <td>${statusPill(i.status)}${i.admin_review_status === "confirmed" ? ' <span class="pill pill-success">Verified</span>' : ""}</td>
             <td>${esc(fmtLocal(i.created_at))}</td>
             <td><button class="btn btn-secondary btn-sm" onclick="openIncidentModal('${esc(i.id)}')">Inspect</button></td>
@@ -302,13 +396,14 @@ async function renderLiveMonitoring() {
         <div class="cam-body">
           <div class="row-between">
             <strong>${esc(c.name)}</strong>
-            ${c.is_simulated ? '<span class="pill pill-sim">SIMULATED</span>' : '<span class="pill pill-info">' + esc(c.source_type.toUpperCase()) + '</span>'}
+            ${c.is_simulated ? '<span class="pill pill-sim">SIMULATED CCTV</span>' : '<span class="pill pill-info">' + esc(c.source_type.toUpperCase()) + '</span>'}
           </div>
           <div class="row-between">
             <span class="muted">${esc(c.id)} · ${esc(c.location)}</span>
             ${statusPill(c.connection_status)}
           </div>
           <div class="muted">Last frame: ${esc(fmtLocal(c.last_seen))}</div>
+          <div class="muted">Detections: <strong>${m.detections_count || 0}</strong> · Incidents: <strong>${m.incidents_created || 0}</strong> · Suppressed: ${m.duplicates_suppressed || 0}</div>
           <div class="muted">Backend: ${esc(m.active_backend || c.ingestion_backend || "opencv")} · Sampled: ${m.frames_sampled || 0} · Dropped: ${m.dropped_frames || 0} · Errors: ${m.errors || 0}</div>
           <button class="btn btn-secondary btn-sm" onclick="reconnectCam('${esc(c.id)}')">Reconnect</button>
         </div>
@@ -319,41 +414,116 @@ async function renderLiveMonitoring() {
 
 function getFilterQuery() {
   const params = new URLSearchParams();
+  const qEl = document.getElementById("filter-search");
   const s = document.getElementById("filter-status").value;
   const c = document.getElementById("filter-category").value;
+  const sevEl = document.getElementById("filter-severity");
+  const depEl = document.getElementById("filter-department");
+  const teamEl = document.getElementById("filter-team");
   const sd = document.getElementById("filter-start-date").value;
   const ed = document.getElementById("filter-end-date").value;
+  if (qEl && qEl.value.trim()) params.set("q", qEl.value.trim());
   if (s) params.set("status", s);
   if (c) params.set("category", c);
+  if (sevEl && sevEl.value) params.set("severity", sevEl.value);
+  if (depEl && depEl.value) params.set("department_id", depEl.value);
+  if (teamEl && teamEl.value) params.set("team_id", teamEl.value);
   if (sd) params.set("start_date", sd);
   if (ed) params.set("end_date", ed);
   return params.toString();
 }
 
 async function renderIncidents() {
+  try {
+    const [depts, teams] = await Promise.all([
+      api("/api/departments"),
+      api("/api/teams"),
+    ]);
+    state.allDepts = depts;
+    state.allTeams = teams;
+    const depSel = document.getElementById("filter-department");
+    if (depSel && depSel.options.length !== depts.length + 1) {
+      const prevDep = depSel.value;
+      depSel.innerHTML = `<option value="">All Departments</option>`;
+      depts.forEach((d) => {
+        const opt = document.createElement("option");
+        opt.value = d.id;
+        opt.textContent = d.name;
+        depSel.appendChild(opt);
+      });
+      if (prevDep) depSel.value = prevDep;
+    }
+    const teamSel = document.getElementById("filter-team");
+    if (teamSel && teamSel.options.length !== teams.length + 1) {
+      const prevTeam = teamSel.value;
+      teamSel.innerHTML = `<option value="">All Teams</option>`;
+      teams.forEach((t) => {
+        const opt = document.createElement("option");
+        opt.value = t.id;
+        opt.textContent = `${t.name} (${t.department_name || t.department_id})`;
+        teamSel.appendChild(opt);
+      });
+      if (prevTeam) teamSel.value = prevTeam;
+    }
+  } catch (_) {}
   const qs = getFilterQuery();
   const items = await api(`/api/incidents${qs ? "?" + qs : ""}`);
   const gallery = document.getElementById("evidence-gallery");
+  gallery.className = `gallery-grid mode-${state.galleryMode}`;
+
+  const histCount = document.getElementById("incident-history-count");
+  if (histCount) histCount.textContent = `${items.length} incident(s)`;
+  const histTable = document.getElementById("incidents-history-table");
+  if (histTable) histTable.innerHTML = renderIncidentTable(items);
+
   if (!items.length) {
     gallery.innerHTML = `<p class="muted">No incidents match the current filter.</p>`;
     return;
   }
   gallery.innerHTML = items
     .map((inc) => {
-      const imgPath = inc.annotated_evidence_path || inc.evidence_path;
+      const origPath = inc.evidence_path;
+      const annPath = inc.annotated_evidence_path || inc.evidence_path;
+      let mediaHtml = "";
+      if (state.galleryMode === "both" && origPath && annPath && origPath !== annPath) {
+        mediaHtml = `
+          <div class="evidence-pair">
+            <figure>
+              <img class="cam-preview" src="${evidenceUrl(origPath)}" alt="Original ${esc(inc.id)}" />
+              <figcaption>ORIGINAL</figcaption>
+            </figure>
+            <figure>
+              <img class="cam-preview" src="${evidenceUrl(annPath)}" alt="Annotated ${esc(inc.id)}" />
+              <figcaption>YOLO ANNOTATED</figcaption>
+            </figure>
+          </div>`;
+      } else if (state.galleryMode === "original" && origPath) {
+        mediaHtml = `<img class="cam-preview" src="${evidenceUrl(origPath)}" alt="Original ${esc(inc.id)}" />`;
+      } else if (annPath) {
+        mediaHtml = `<img class="cam-preview" src="${evidenceUrl(annPath)}" alt="Annotated ${esc(inc.id)}" />`;
+      } else {
+        mediaHtml = `<div class="cam-preview" style="display:grid;place-items:center;color:var(--muted);font-size:0.85rem;">No image evidence</div>`;
+      }
       return `
-      <div class="evidence-card">
-        <img class="cam-preview" src="${evidenceUrl(imgPath)}" alt="Evidence ${esc(inc.id)}" />
+      <div class="evidence-card ${state.galleryMode === "both" ? "gallery-card-wide" : ""}">
+        ${mediaHtml}
         <div class="evidence-body">
           <div class="row-between">
-            <strong>${esc(inc.category)}</strong>
-            ${statusPill(inc.status)}
+            <strong>${esc(inc.detection_class || inc.category)}</strong>
+            <div>${severityPill(inc.severity)} ${statusPill(inc.status)}</div>
           </div>
-          <div class="muted">${esc(inc.location)} (${esc(inc.camera_id)})</div>
-          <div class="muted">Conf: ${Number(inc.confidence).toFixed(2)} · Obs: ${inc.observation_count} · ${inc.is_simulated ? "Simulated" : "Live"}</div>
+          <div class="row-between">
+            <code class="code-sm">${esc(inc.id)}</code>
+            ${inc.is_simulated ? '<span class="pill pill-sim">SIMULATED</span>' : '<span class="pill pill-real">LIVE</span>'}
+          </div>
+          <div class="muted">${esc(inc.location)} · ${esc(inc.camera_id)}</div>
+          <div class="muted">Conf: <strong>${(Number(inc.confidence) * 100).toFixed(1)}%</strong> · Obs: ${inc.observation_count} · ${inc.affected_area_pct != null ? esc(inc.affected_area_pct) + "% 2D area" : "—"}</div>
+          <div class="muted">Dept: <strong>${esc(inc.department_name || "Unassigned")}</strong>${inc.team_name ? " · " + esc(inc.team_name) : ""}${inc.assigned_to ? " · " + esc(inc.assigned_to) : ""}</div>
           <div class="muted">Detected: ${esc(fmtLocal(inc.created_at))}</div>
-          <div class="muted">24h Check Due: ${esc(fmtLocal(inc.verification_due_at))}</div>
-          <button class="btn btn-primary btn-sm" onclick="openIncidentModal('${esc(inc.id)}')">Manage &amp; Verify</button>
+          <div class="row-between" style="margin-top:0.2rem;">
+            <span class="muted">Verify: ${statusPill(inc.verification_outcome)}</span>
+            <button class="btn btn-primary btn-sm" onclick="openIncidentModal('${esc(inc.id)}')">Manage &amp; Verify</button>
+          </div>
         </div>
       </div>`;
     })
@@ -379,7 +549,9 @@ async function renderMap() {
       .map((cam) => {
         const x = 40 + ((Number(cam.longitude) - minLon) / Math.max(maxLon - minLon, 0.001)) * 720;
         const y = 220 - ((Number(cam.latitude) - minLat) / Math.max(maxLat - minLat, 0.001)) * 180;
-        const openCount = incidents.filter((i) => i.camera_id === cam.id && i.status !== "Resolved").length;
+        const openCount = incidents.filter(
+          (i) => i.camera_id === cam.id && !isResolvedStatus(i.status) && i.status !== "Rejected"
+        ).length;
         const color = openCount > 0 ? "#ef4444" : "#22c55e";
         return `
           <g>
@@ -410,22 +582,43 @@ async function renderMap() {
 }
 
 async function renderVerifications() {
-  const data = await api("/api/verifications");
+  const [data, incidents] = await Promise.all([
+    api("/api/verifications"),
+    api("/api/incidents").catch(() => []),
+  ]);
   const jobsEl = document.getElementById("scheduled-jobs-table");
   const histEl = document.getElementById("verification-history-table");
+
+  const verSel = document.getElementById("ver-tab-incident");
+  if (verSel) {
+    const prev = verSel.value;
+    verSel.innerHTML =
+      `<option value="">Choose an incident...</option>` +
+      incidents
+        .map(
+          (i) =>
+            `<option value="${esc(i.id)}">${esc(i.id)} — ${esc(i.detection_class || i.category)} (${esc(i.severity)}, ${esc(i.status)})</option>`
+        )
+        .join("");
+    if (prev && incidents.some((i) => i.id === prev)) verSel.value = prev;
+  }
 
   jobsEl.innerHTML = data.scheduled_jobs.length
     ? `<table><thead><tr><th>Job ID</th><th>Incident</th><th>Due (Local)</th><th>Countdown</th><th>Attempts</th><th>Status</th><th>Action</th></tr></thead><tbody>
         ${data.scheduled_jobs
           .map(
             (j) => `<tr>
-              <td><code>${esc(j.id)}</code></td>
-              <td><code>${esc(j.incident_id)}</code></td>
+              <td><code class="code-sm">${esc(j.id)}</code></td>
+              <td><a href="#" onclick="openIncidentModal('${esc(j.incident_id)}'); return false;" style="color:var(--primary);"><code class="code-sm">${esc(j.incident_id)}</code></a></td>
               <td>${esc(fmtLocal(j.scheduled_at))}</td>
               <td>${j.status === "pending" ? esc(fmtCountdown(j.seconds_remaining)) : "—"}</td>
               <td>${j.attempts}/${j.max_attempts}</td>
               <td>${statusPill(j.status)}</td>
-              <td>${j.status === "pending" ? `<button class="btn btn-secondary btn-sm" onclick="verifyNow('${esc(j.incident_id)}')">Verify Now</button>` : ""}</td>
+              <td>${
+                j.status === "pending"
+                  ? `<button class="btn btn-secondary btn-sm" onclick="openIncidentModal('${esc(j.incident_id)}')">Upload Verify</button>`
+                  : `<button class="btn btn-ghost btn-sm" onclick="openIncidentModal('${esc(j.incident_id)}')">Inspect</button>`
+              }</td>
             </tr>`
           )
           .join("")}
@@ -433,17 +626,18 @@ async function renderVerifications() {
     : `<p class="muted">No verification jobs scheduled yet.</p>`;
 
   histEl.innerHTML = data.history.length
-    ? `<table><thead><tr><th>Verification ID</th><th>Incident</th><th>Checked (Local)</th><th>Outcome</th><th>Frames</th><th>Similarity</th><th>Notes</th></tr></thead><tbody>
+    ? `<table><thead><tr><th>Verification ID</th><th>Incident</th><th>Source</th><th>Checked (Local)</th><th>Outcome</th><th>Dets (Before→After)</th><th>Similarity</th><th>Comparison</th></tr></thead><tbody>
         ${data.history
           .map(
             (v) => `<tr>
-              <td><code>${esc(v.id)}</code></td>
-              <td><code>${esc(v.incident_id)}</code></td>
+              <td><code class="code-sm">${esc(v.id)}</code></td>
+              <td><a href="#" onclick="openIncidentModal('${esc(v.incident_id)}'); return false;" style="color:var(--primary);"><code class="code-sm">${esc(v.incident_id)}</code></a></td>
+              <td>${v.evidence_source === "admin_upload_demo" ? '<span class="pill pill-sim">DEMO UPLOAD</span>' : esc(v.evidence_source || "camera")}</td>
               <td>${esc(fmtLocal(v.checked_at))}</td>
               <td>${statusPill(v.outcome)}</td>
-              <td>${v.frames_checked}</td>
+              <td>${v.original_detection_count ?? "—"} → ${v.new_detection_count ?? "—"}</td>
               <td>${v.similarity_score !== null && v.similarity_score !== undefined ? Number(v.similarity_score).toFixed(2) : "—"}</td>
-              <td>${esc(v.notes || "")}</td>
+              <td>${esc(v.comparison_result || v.notes || "")}</td>
             </tr>`
           )
           .join("")}
@@ -463,21 +657,60 @@ async function renderNotifications() {
   document.getElementById("cfg-verfail").checked = Boolean(cfg.notify_on_verification_failure);
 
   document.getElementById("notifications-table").innerHTML = items.length
-    ? `<table><thead><tr><th>Type</th><th>Recipient</th><th>Subject</th><th>Delivery</th><th>Attempts</th><th>Sent (Local)</th></tr></thead><tbody>
+    ? `<table><thead><tr><th>State</th><th>Type</th><th>Recipient</th><th>Subject</th><th>Delivery</th><th>Attempts</th><th>Sent (Local)</th><th>Action</th></tr></thead><tbody>
         ${items
           .map(
             (n) => `<tr>
+              <td>${n.is_read ? '<span class="pill pill-info">Read</span>' : '<span class="pill pill-warning">Unread</span>'}</td>
               <td>${esc(n.notification_type)}</td>
               <td>${esc(n.recipient)}</td>
               <td>${esc(n.subject)}</td>
               <td>${statusPill(n.delivery_status)}</td>
               <td>${n.attempts}</td>
               <td>${esc(fmtLocal(n.sent_at))}</td>
+              <td>${n.is_read ? "—" : `<button class="btn btn-secondary btn-sm" onclick="markNotifRead('${esc(n.id)}')">Mark Read</button>`}</td>
             </tr>`
           )
           .join("")}
       </tbody></table>`
     : `<p class="muted">No notifications sent yet.</p>`;
+}
+
+window.markNotifRead = async function (notifId) {
+  try {
+    await api(`/api/notifications/${encodeURIComponent(notifId)}/read`, { method: "PATCH" });
+    renderNotifications();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+};
+
+async function renderDepartments() {
+  const workload = await api("/api/departments/workload");
+  const depts = workload.departments || [];
+  const teams = workload.teams || [];
+
+  const deptSelect = document.getElementById("team-dept-id");
+  if (deptSelect) {
+    deptSelect.innerHTML = depts
+      .map((d) => `<option value="${esc(d.department_id)}">${esc(d.department_name)}</option>`)
+      .join("");
+  }
+
+  document.getElementById("dept-workload-table").innerHTML = depts.length
+    ? `<table><thead><tr><th>Department</th><th>Total</th><th>Active</th><th>Resolved</th><th>Critical</th><th>Resolution Rate</th></tr></thead><tbody>
+        ${depts.map((d) => `<tr><td><strong>${esc(d.department_name)}</strong></td><td>${d.total}</td><td>${d.active}</td><td>${d.resolved}</td><td>${d.critical}</td><td>${d.resolution_rate_pct}%</td></tr>`).join("")}
+      </tbody></table>`
+    : `<p class="muted">No departments configured.</p>`;
+
+  document.getElementById("teams-workload-table").innerHTML = teams.length
+    ? `<table><thead><tr><th>Team</th><th>Department</th><th>Zone</th><th>Lead</th><th>Active</th><th>Resolved</th><th>Total</th></tr></thead><tbody>
+        ${teams.map((t) => {
+          const w = t.workload || {};
+          return `<tr><td><strong>${esc(t.name)}</strong></td><td>${esc(t.department_name)}</td><td>${esc(t.zone)}</td><td>${esc(t.lead_name || "—")}</td><td>${w.active || 0}</td><td>${w.resolved || 0}</td><td>${w.total || 0}</td></tr>`;
+        }).join("")}
+      </tbody></table>`
+    : `<p class="muted">No teams created yet.</p>`;
 }
 
 async function renderCameras() {
@@ -594,17 +827,31 @@ async function renderHealth() {
 async function renderUsers() {
   const target = document.getElementById("users-table");
   try {
+    const depts = await api("/api/departments");
+    const uDeptSel = document.getElementById("usr-dept-id");
+    if (uDeptSel && uDeptSel.options.length <= 1) {
+      depts.forEach((d) => {
+        const opt = document.createElement("option");
+        opt.value = d.id;
+        opt.textContent = d.name;
+        uDeptSel.appendChild(opt);
+      });
+    }
     const users = await api("/api/users");
     target.innerHTML = users.length
-      ? `<table><thead><tr><th>Username</th><th>Role</th><th>Email</th><th>Active</th><th>Last Login</th></tr></thead><tbody>
+      ? `<table><thead><tr><th>Username</th><th>Role</th><th>Dept</th><th>Email</th><th>Active</th><th>Last Login</th><th>Actions</th></tr></thead><tbody>
           ${users
             .map(
               (u) => `<tr>
                 <td><strong>${esc(u.username)}</strong></td>
                 <td>${statusPill(u.role)}</td>
+                <td>${esc(u.department_id || "—")}</td>
                 <td>${esc(u.email || "—")}</td>
                 <td>${u.is_active ? "Yes" : "No"}</td>
                 <td>${esc(fmtLocal(u.last_login_at))}</td>
+                <td>
+                  <button class="btn btn-secondary btn-sm" onclick="toggleUserActive('${esc(u.username)}', ${u.is_active ? "false" : "true"})">${u.is_active ? "Deactivate" : "Activate"}</button>
+                </td>
               </tr>`
             )
             .join("")}
@@ -614,6 +861,19 @@ async function renderUsers() {
     target.innerHTML = `<p class="muted">${esc(err.message)} (Admin role required)</p>`;
   }
 }
+
+window.toggleUserActive = async function (username, nextActive) {
+  try {
+    await api(`/api/users/${encodeURIComponent(username)}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ is_active: Boolean(nextActive) }),
+    });
+    showToast(`User ${username} ${nextActive ? "activated" : "deactivated"}.`);
+    renderUsers();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+};
 
 async function loadDigest(period = "daily") {
   const digest = await api(`/api/reports/digest?period=${encodeURIComponent(period)}`);
@@ -638,6 +898,12 @@ async function loadDigest(period = "daily") {
 
 async function renderConfigAndReports() {
   await loadDigest("daily");
+  try {
+    const thr = await api("/api/settings/thresholds");
+    document.getElementById("thr-conf").value = thr.confidence_threshold;
+    document.getElementById("thr-iou").value = thr.iou_threshold;
+    document.getElementById("thr-cooldown").value = thr.incident_cooldown_seconds;
+  } catch (_) {}
   const cfg = await api("/api/config/runtime");
   document.getElementById("runtime-config-table").innerHTML = `
     <table>
@@ -652,77 +918,253 @@ async function renderConfigAndReports() {
 
 window.openIncidentModal = async function (incidentId) {
   try {
-    const detail = await api(`/api/incidents/${encodeURIComponent(incidentId)}`);
+    const [detail, depts, teams] = await Promise.all([
+      api(`/api/incidents/${encodeURIComponent(incidentId)}`),
+      api("/api/departments").catch(() => []),
+      api("/api/teams").catch(() => []),
+    ]);
+    state.allDepts = depts;
+    state.allTeams = teams;
     const inc = detail.incident;
     const latestVer = detail.verifications[0] || null;
-    document.getElementById("modal-inc-title").textContent = `Incident ${inc.id} — ${inc.category}`;
+    const historyItems = [];
+    historyItems.push({
+      at: inc.created_at,
+      title: "Incident Created",
+      text: `${inc.detection_class || inc.category} detected on ${inc.camera_id} (${(Number(inc.confidence) * 100).toFixed(1)}% conf, ${inc.severity} severity)${inc.is_simulated ? " [SIMULATED]" : ""}`,
+    });
+    (detail.verifications || []).forEach((v) => {
+      historyItems.push({
+        at: v.checked_at,
+        title: `Verification (${v.evidence_source === "admin_upload_demo" ? "DEMO UPLOAD" : v.evidence_source})`,
+        text: `${v.outcome} — ${v.comparison_result || v.notes || ""}`,
+      });
+    });
+    (detail.notifications || []).forEach((n) => {
+      historyItems.push({
+        at: n.sent_at,
+        title: `Alert (${n.delivery_status})`,
+        text: n.subject,
+      });
+    });
+    historyItems.sort((a, b) => new Date(b.at) - new Date(a.at));
 
+    const origImg = inc.evidence_path
+      ? `<img src="${evidenceUrl(inc.evidence_path)}" alt="Original Evidence" />`
+      : `<p class="muted">No original image saved.</p>`;
+    const annImg = inc.annotated_evidence_path
+      ? `<img src="${evidenceUrl(inc.annotated_evidence_path)}" alt="Annotated Evidence" />`
+      : origImg;
+    const verImgHtml =
+      latestVer && latestVer.evidence_path
+        ? `<div class="compare-grid">
+             <div>
+               <div class="muted" style="margin-bottom:0.3rem;"><strong>After (Original)</strong></div>
+               <img src="${evidenceUrl(latestVer.evidence_path)}" alt="Verification Original" />
+             </div>
+             <div>
+               <div class="muted" style="margin-bottom:0.3rem;"><strong>After (YOLO Annotated)</strong></div>
+               <img src="${evidenceUrl(latestVer.annotated_evidence_path || latestVer.evidence_path)}" alt="Verification Annotated" />
+             </div>
+           </div>
+           <div class="muted">
+             Source: <strong>${esc(latestVer.evidence_source === "admin_upload_demo" ? "ADMIN UPLOADED — DEMO MODE" : latestVer.evidence_source || "camera")}</strong> ·
+             Checked: ${esc(fmtLocal(latestVer.checked_at))} ·
+             Outcome: ${statusPill(latestVer.outcome)} ·
+             Dets: <strong>${latestVer.original_detection_count ?? "—"} → ${latestVer.new_detection_count ?? "—"}</strong> ·
+             Scene Similarity: <strong>${latestVer.similarity_score != null ? Number(latestVer.similarity_score).toFixed(2) : "—"}</strong>
+           </div>
+           <div class="muted"><strong>${esc(latestVer.comparison_result || "")}</strong> ${esc(latestVer.notes || "")}</div>`
+        : `<p class="muted">No verification evidence uploaded or captured yet.</p>`;
+
+    document.getElementById("modal-inc-title").textContent = `Incident ${inc.id}`;
     document.getElementById("modal-inc-body").innerHTML = `
       <div class="stack">
         <div class="row-between">
-          <div>${statusPill(inc.status)} ${inc.admin_review_status === "confirmed" ? '<span class="pill pill-success">Verified</span>' : ""} ${statusPill(inc.verification_outcome)} ${inc.is_simulated ? '<span class="pill pill-sim">SIMULATED FEED</span>' : ""}</div>
-          <span class="muted">Created: ${esc(fmtLocal(inc.created_at))} · Due: ${esc(fmtLocal(inc.verification_due_at))}</span>
+          <div>
+            ${severityPill(inc.severity)}
+            ${statusPill(inc.status)}
+            ${inc.admin_review_status === "confirmed" ? '<span class="pill pill-success">Admin Confirmed</span>' : ""}
+            ${statusPill(inc.verification_outcome)}
+            ${inc.is_simulated ? '<span class="pill pill-sim">SIMULATED INPUT</span>' : '<span class="pill pill-real">LIVE FEED</span>'}
+          </div>
+          <span class="muted">Created: ${esc(fmtLocal(inc.created_at))}</span>
         </div>
         <div class="muted">
-          Camera: <strong>${esc(inc.camera_id)}</strong> · Location: <strong>${esc(inc.location)}</strong> ·
-          Severity: <strong>${esc(inc.severity)}</strong> · Confidence: <strong>${Number(inc.confidence).toFixed(2)}</strong> ·
-          Assigned: <strong>${esc(inc.assigned_to || "Unassigned")}</strong> ·
-          Admin Review: <strong>${esc(inc.admin_review_status || "none")}</strong>
+          Source: <strong>${esc(inc.camera_id)}</strong> · Location: <strong>${esc(inc.location)}</strong> ·
+          Class: <strong>${esc(inc.detection_class || inc.category)}</strong> ·
+          Confidence: <strong>${(Number(inc.confidence) * 100).toFixed(1)}%</strong> ·
+          2D Area: <strong>${inc.affected_area_pct != null ? esc(inc.affected_area_pct) + "%" : "—"}</strong> ·
+          Dept: <strong>${esc(inc.department_name || "Unassigned")}</strong> ·
+          Team: <strong>${esc(inc.team_name || "—")}</strong> ·
+          Assignee: <strong>${esc(inc.assigned_to || "Unassigned")}</strong>
         </div>
-        <div class="compare-grid">
-          <div>
-            <h4>Original Evidence</h4>
-            <img src="${evidenceUrl(inc.annotated_evidence_path || inc.evidence_path)}" alt="Original Evidence" />
+
+        <div class="modal-section">
+          <h4>Original &amp; YOLO Annotated Evidence</h4>
+          <div class="compare-grid">
+            <div>
+              <div class="muted" style="margin-bottom:0.3rem;"><strong>Original Frame</strong></div>
+              ${origImg}
+            </div>
+            <div>
+              <div class="muted" style="margin-bottom:0.3rem;"><strong>Annotated Detection Output</strong></div>
+              ${annImg}
+            </div>
           </div>
-          <div>
-            <h4>24h Verification Evidence</h4>
-            ${
-              latestVer && latestVer.evidence_path
-                ? `<img src="${evidenceUrl(latestVer.annotated_evidence_path || latestVer.evidence_path)}" alt="Verification Evidence" />
-                   <p class="muted">Outcome: ${esc(latestVer.outcome)} | Similarity: ${latestVer.similarity_score !== null && latestVer.similarity_score !== undefined ? Number(latestVer.similarity_score).toFixed(2) : "—"}</p>
-                   <p class="muted">${esc(latestVer.notes || "")}</p>`
-                : `<p class="muted">${latestVer ? esc(latestVer.notes || "No verification image captured.") : "No verification image captured yet."}</p>`
-            }
-          </div>
+          <div class="muted">Observations: ${inc.observation_count} · Verification Due: ${esc(fmtLocal(inc.verification_due_at))}</div>
         </div>
-        <div class="card" style="padding:0.9rem;">
-          <h4>Administrator Actions</h4>
+
+        <div class="modal-section">
+          <h4>24-Hour Verification Evidence</h4>
+          ${verImgHtml}
+        </div>
+
+        <div class="modal-section">
+          <h4>Simulated 24-Hour Verification <span class="pill pill-sim">ADMIN UPLOADED — DEMO MODE</span></h4>
+          <div class="two-col">
+            <label>
+              <span>Before Image (optional — defaults to original above)</span>
+              <input type="file" id="modal-verify-before-file" accept=".jpg,.jpeg,.png,.bmp,.webp" />
+            </label>
+            <label>
+              <span>After Image (required — checked by YOLO model)</span>
+              <input type="file" id="modal-verify-file" accept=".jpg,.jpeg,.png,.bmp,.webp" />
+            </label>
+          </div>
           <div class="filter-row">
-            <select id="modal-status-select">
-              ${["New", "Reported", "In Progress", "Resolved", "Reopened"]
+            <button id="modal-verify-upload-btn" class="btn btn-primary btn-sm" onclick="submitDemoVerification('${esc(inc.id)}')">Upload &amp; Run AI Verification</button>
+            <span class="muted">No fake results: YOLO re-runs on the uploaded image and computes background scene similarity.</span>
+          </div>
+        </div>
+
+        <div class="modal-section">
+          <h4>Administrator Actions &amp; Team Assignment</h4>
+          <div class="filter-row">
+            <select id="modal-severity-select" title="Severity">
+              ${["low", "medium", "high", "critical"]
+                .map((sev) => `<option value="${sev}" ${inc.severity === sev ? "selected" : ""}>Severity: ${sev.toUpperCase()}</option>`)
+                .join("")}
+            </select>
+            <select id="modal-status-select" title="Status">
+              ${["Detected", "New", "Under review", "Reported", "Assigned", "In Progress", "Resolved — Pending Verification", "Resolved", "Verified Resolved", "Reopened", "Rejected", "Unable to Verify"]
                 .map((s) => `<option value="${s}" ${inc.status === s ? "selected" : ""}>${s}</option>`)
                 .join("")}
             </select>
-            <input type="text" id="modal-admin-notes" placeholder="Admin review notes..." value="${esc(inc.admin_notes || "")}" style="flex:1;" />
-            <button class="btn btn-primary btn-sm" onclick="saveIncidentStatus('${esc(inc.id)}')">Save Status</button>
+            <input type="text" id="modal-admin-notes" placeholder="Admin review notes..." value="${esc(inc.admin_notes || "")}" style="flex:1; min-width:180px;" />
+            <button class="btn btn-primary btn-sm" onclick="saveIncidentStatus('${esc(inc.id)}')">Save Status &amp; Severity</button>
           </div>
-          <div class="filter-row" style="margin-top:0.5rem;">
-            <input type="text" id="modal-assigned-to" placeholder="Assign team/operator (e.g. Ward-4 Team)..." value="${esc(inc.assigned_to || "")}" style="flex:1;" />
+          <div class="filter-row">
+            <select id="modal-dept-select" onchange="filterModalTeams()">
+              <option value="">Department...</option>
+              ${depts.map((d) => `<option value="${esc(d.id)}" ${inc.department_id === d.id ? "selected" : ""}>${esc(d.name)}</option>`).join("")}
+            </select>
+            <select id="modal-team-select">
+              <option value="">Team...</option>
+              ${teams
+                .filter((t) => !inc.department_id || t.department_id === inc.department_id)
+                .map((t) => `<option value="${esc(t.id)}" ${inc.team_id === t.id ? "selected" : ""}>${esc(t.name)} (${esc(t.zone)})</option>`)
+                .join("")}
+            </select>
+            <input type="text" id="modal-assigned-to" placeholder="Assignee / crew lead..." value="${esc(inc.assigned_to || "")}" style="flex:1; min-width:160px;" />
             <button class="btn btn-secondary btn-sm" onclick="assignIncident('${esc(inc.id)}')">Assign Team</button>
           </div>
-          <div class="filter-row" style="margin-top:0.5rem;">
+          <div class="filter-row">
             <button class="btn btn-success btn-sm" onclick="confirmResolution('${esc(inc.id)}')">Confirm Resolution</button>
             <button class="btn btn-danger btn-sm" onclick="rejectResolution('${esc(inc.id)}')">Reject &amp; Reopen</button>
-            <button class="btn btn-secondary btn-sm" onclick="verifyNow('${esc(inc.id)}')">Run Verification Now</button>
+            ${
+              inc.is_manual_upload_source
+                ? `<span class="muted">Image-upload source: use Before/After upload above for verification.</span>`
+                : `<button class="btn btn-secondary btn-sm" onclick="verifyNow('${esc(inc.id)}')">Run Camera Verification</button>`
+            }
+          </div>
+        </div>
+
+        <div class="modal-section">
+          <h4>Incident History (${historyItems.length})</h4>
+          <div class="timeline-list">
+            ${historyItems
+              .map(
+                (h) => `<div class="timeline-item"><strong>${esc(h.title)}</strong> <span class="muted">(${esc(fmtLocal(h.at))})</span><br/>${esc(h.text)}</div>`
+              )
+              .join("")}
           </div>
         </div>
       </div>`;
+    state.modalOpen = true;
     document.getElementById("incident-modal").classList.remove("hidden");
   } catch (err) {
     showToast(err.message, true);
   }
 };
 
+window.filterModalTeams = function () {
+  const deptSel = document.getElementById("modal-dept-select");
+  const teamSel = document.getElementById("modal-team-select");
+  if (!deptSel || !teamSel) return;
+  const deptId = deptSel.value;
+  const prev = teamSel.value;
+  const filtered = state.allTeams.filter((t) => !deptId || t.department_id === deptId);
+  teamSel.innerHTML =
+    `<option value="">Team...</option>` +
+    filtered.map((t) => `<option value="${esc(t.id)}">${esc(t.name)} (${esc(t.zone)})</option>`).join("");
+  if (filtered.some((t) => t.id === prev)) teamSel.value = prev;
+};
+
+window.submitDemoVerification = async function (incidentId) {
+  const fileEl = document.getElementById("modal-verify-file");
+  const beforeEl = document.getElementById("modal-verify-before-file");
+  const btn = document.getElementById("modal-verify-upload-btn");
+  if (!fileEl || !fileEl.files.length) {
+    showToast("Please choose an After verification image first.", true);
+    return;
+  }
+  const fd = new FormData();
+  fd.append("file", fileEl.files[0]);
+  if (beforeEl && beforeEl.files.length) {
+    fd.append("before_file", beforeEl.files[0]);
+  }
+  fd.append("evidence_source", "admin_upload_demo");
+  fd.append("notes", (document.getElementById("modal-admin-notes") || {}).value || "");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Running YOLO Verification...";
+  }
+  try {
+    const res = await api(`/api/incidents/${encodeURIComponent(incidentId)}/verify-upload`, {
+      method: "POST",
+      body: fd,
+    });
+    showToast(`Verification complete: ${res.comparison_result}`);
+    openIncidentModal(incidentId);
+    loadAllActive({ background: true });
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Upload & Run AI Verification";
+    }
+  }
+};
+
 window.saveIncidentStatus = async function (incidentId) {
   try {
     const newStatus = document.getElementById("modal-status-select").value;
+    const newSeverity = (document.getElementById("modal-severity-select") || {}).value;
     const notes = document.getElementById("modal-admin-notes").value;
+    if (newSeverity) {
+      await api(`/api/incidents/${encodeURIComponent(incidentId)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ severity: newSeverity, admin_notes: notes }),
+      });
+    }
     await api(`/api/incidents/${encodeURIComponent(incidentId)}/status`, {
       method: "PATCH",
       body: JSON.stringify({ status: newStatus, admin_notes: notes }),
     });
-    showToast(`Incident ${incidentId} updated to ${newStatus}.`);
-    document.getElementById("incident-modal").classList.add("hidden");
+    showToast(`Incident ${incidentId} updated to ${newStatus}${newSeverity ? " (" + newSeverity.toUpperCase() + ")" : ""}.`);
+    closeIncidentModal();
     loadAllActive();
   } catch (err) {
     showToast(err.message, true);
@@ -732,14 +1174,21 @@ window.saveIncidentStatus = async function (incidentId) {
 window.assignIncident = async function (incidentId) {
   try {
     const assignedTo = document.getElementById("modal-assigned-to").value.trim();
+    const deptId = (document.getElementById("modal-dept-select") || {}).value || null;
+    const teamId = (document.getElementById("modal-team-select") || {}).value || null;
     const notes = document.getElementById("modal-admin-notes").value;
     await api(`/api/incidents/${encodeURIComponent(incidentId)}/assign`, {
       method: "PATCH",
-      body: JSON.stringify({ assigned_to: assignedTo || null, notes }),
+      body: JSON.stringify({
+        assigned_to: assignedTo || null,
+        department_id: deptId || null,
+        team_id: teamId || null,
+        notes,
+      }),
     });
-    showToast(assignedTo ? `Incident ${incidentId} assigned to ${assignedTo}.` : `Cleared assignment for ${incidentId}.`);
-    document.getElementById("incident-modal").classList.add("hidden");
-    loadAllActive();
+    showToast(`Updated assignment for ${incidentId}.`);
+    openIncidentModal(incidentId);
+    loadAllActive({ background: true });
   } catch (err) {
     showToast(err.message, true);
   }
@@ -753,7 +1202,7 @@ window.confirmResolution = async function (incidentId) {
       body: JSON.stringify({ notes }),
     });
     showToast(`Resolution confirmed for ${incidentId}.`);
-    document.getElementById("incident-modal").classList.add("hidden");
+    closeIncidentModal();
     loadAllActive();
   } catch (err) {
     showToast(err.message, true);
@@ -768,7 +1217,7 @@ window.rejectResolution = async function (incidentId) {
       body: JSON.stringify({ notes }),
     });
     showToast(`Incident ${incidentId} reopened and verification rescheduled.`);
-    document.getElementById("incident-modal").classList.add("hidden");
+    closeIncidentModal();
     loadAllActive();
   } catch (err) {
     showToast(err.message, true);
@@ -779,7 +1228,7 @@ window.verifyNow = async function (incidentId) {
   try {
     const res = await api(`/api/incidents/${encodeURIComponent(incidentId)}/verify-now`, { method: "POST" });
     showToast(`Verification executed: ${res.verification ? res.verification.outcome : "completed"}`);
-    document.getElementById("incident-modal").classList.add("hidden");
+    closeIncidentModal();
     loadAllActive();
   } catch (err) {
     showToast(err.message, true);
@@ -810,13 +1259,12 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("login-form").addEventListener("submit", handleLogin);
   document.getElementById("logout-btn").addEventListener("click", logout);
   document.getElementById("refresh-btn").addEventListener("click", loadAllActive);
-  document.getElementById("modal-close-btn").addEventListener("click", () => {
-    document.getElementById("incident-modal").classList.add("hidden");
-  });
+  document.getElementById("modal-close-btn").addEventListener("click", closeIncidentModal);
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      document.getElementById("incident-modal").classList.add("hidden");
-    }
+    if (e.key === "Escape") closeIncidentModal();
+  });
+  document.getElementById("incident-modal").addEventListener("click", (e) => {
+    if (e.target.id === "incident-modal") closeIncidentModal();
   });
 
   document.querySelectorAll(".nav-item").forEach((btn) => {
@@ -839,6 +1287,92 @@ document.addEventListener("DOMContentLoaded", () => {
     renderIncidents();
   });
 
+  const clearFiltersBtn = document.getElementById("clear-filters-btn");
+  if (clearFiltersBtn) {
+    clearFiltersBtn.addEventListener("click", () => {
+      document.getElementById("incident-filter-form").reset();
+      renderIncidents();
+    });
+  }
+
+  document.querySelectorAll("#gallery-mode-toggle .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.galleryMode = btn.dataset.mode || "both";
+      document.querySelectorAll("#gallery-mode-toggle .seg-btn").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+      });
+      renderIncidents();
+    });
+  });
+
+  const demoVerifyTabForm = document.getElementById("demo-verify-tab-form");
+  if (demoVerifyTabForm) {
+    demoVerifyTabForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const incId = document.getElementById("ver-tab-incident").value;
+      const afterEl = document.getElementById("ver-tab-after");
+      const beforeEl = document.getElementById("ver-tab-before");
+      const submitBtn = document.getElementById("ver-tab-submit-btn");
+      const outEl = document.getElementById("ver-tab-result");
+      if (!incId || !afterEl.files.length) {
+        showToast("Select an incident and upload an After image.", true);
+        return;
+      }
+      const fd = new FormData();
+      fd.append("file", afterEl.files[0]);
+      if (beforeEl && beforeEl.files.length) fd.append("before_file", beforeEl.files[0]);
+      fd.append("evidence_source", "admin_upload_demo");
+      fd.append("notes", document.getElementById("ver-tab-notes").value || "");
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Running YOLO Verification...";
+      outEl.innerHTML = `<p class="muted">Running YOLO model on uploaded before/after images...</p>`;
+      try {
+        const res = await api(`/api/incidents/${encodeURIComponent(incId)}/verify-upload`, {
+          method: "POST",
+          body: fd,
+        });
+        const v = res.verification || {};
+        outEl.innerHTML = `
+          <div class="modal-section">
+            <div class="row-between">
+              <div><span class="pill pill-sim">${esc(res.evidence_label)}</span> ${statusPill(v.outcome)} ${statusPill(res.incident.status)}</div>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="openIncidentModal('${esc(incId)}')">Inspect / Confirm</button>
+            </div>
+            <div class="compare-grid">
+              <div>
+                <div class="muted" style="margin-bottom:0.25rem;"><strong>Before Evidence</strong></div>
+                <img src="${evidenceUrl(res.before_annotated_path || res.before_evidence_path)}" alt="Before Evidence" />
+              </div>
+              <div>
+                <div class="muted" style="margin-bottom:0.25rem;"><strong>After Evidence (YOLO Annotated)</strong></div>
+                <img src="${evidenceUrl(v.annotated_evidence_path || v.evidence_path)}" alt="After Evidence" />
+              </div>
+            </div>
+            <div class="muted">
+              <strong>${esc(res.comparison_result)}</strong> · Detections: <strong>${v.original_detection_count ?? "—"} → ${v.new_detection_count ?? "—"}</strong> ·
+              Scene Similarity: <strong>${v.similarity_score != null ? Number(v.similarity_score).toFixed(2) : "—"}</strong>
+            </div>
+          </div>`;
+        showToast(`Simulated 24h verification complete: ${v.outcome}`);
+        renderVerifications();
+      } catch (err) {
+        outEl.innerHTML = `<div class="alert-banner">${esc(err.message)}</div>`;
+        showToast(err.message, true);
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Run Simulated 24h Verification";
+      }
+    });
+  }
+
+  document.getElementById("export-pdf-btn").addEventListener("click", () => {
+    const qs = getFilterQuery();
+    window.open(`/api/incidents/report/export?format=pdf&token=${encodeURIComponent(state.token)}${qs ? "&" + qs : ""}`, "_blank");
+  });
+  document.getElementById("export-xlsx-btn").addEventListener("click", () => {
+    const qs = getFilterQuery();
+    window.open(`/api/incidents/report/export?format=xlsx&token=${encodeURIComponent(state.token)}${qs ? "&" + qs : ""}`, "_blank");
+  });
   document.getElementById("export-csv-btn").addEventListener("click", () => {
     const qs = getFilterQuery();
     window.open(`/api/incidents/report/export?format=csv&token=${encodeURIComponent(state.token)}${qs ? "&" + qs : ""}`, "_blank");
@@ -846,6 +1380,73 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("export-json-btn").addEventListener("click", () => {
     const qs = getFilterQuery();
     window.open(`/api/incidents/report/export?format=json&token=${encodeURIComponent(state.token)}${qs ? "&" + qs : ""}`, "_blank");
+  });
+
+  document.getElementById("mark-all-read-btn").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/notifications/mark-all-read", { method: "POST" });
+      showToast(`Marked ${res.updated_count} notification(s) as read.`);
+      renderNotifications();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  document.getElementById("dept-create-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/departments", {
+        method: "POST",
+        body: JSON.stringify({
+          code: document.getElementById("dept-code").value.trim(),
+          name: document.getElementById("dept-name").value.trim(),
+          contact_email: document.getElementById("dept-email").value.trim() || null,
+          description: document.getElementById("dept-desc").value.trim() || null,
+        }),
+      });
+      showToast("Department created.");
+      e.target.reset();
+      renderDepartments();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  document.getElementById("team-create-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/teams", {
+        method: "POST",
+        body: JSON.stringify({
+          department_id: document.getElementById("team-dept-id").value,
+          name: document.getElementById("team-name").value.trim(),
+          zone: document.getElementById("team-zone").value.trim() || "All Zones",
+          lead_name: document.getElementById("team-lead").value.trim() || null,
+        }),
+      });
+      showToast("Team created.");
+      e.target.reset();
+      renderDepartments();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  document.getElementById("threshold-config-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/settings/thresholds", {
+        method: "PUT",
+        body: JSON.stringify({
+          confidence_threshold: Number(document.getElementById("thr-conf").value),
+          iou_threshold: Number(document.getElementById("thr-iou").value),
+          incident_cooldown_seconds: Number(document.getElementById("thr-cooldown").value),
+        }),
+      });
+      showToast("Detection thresholds updated.");
+    } catch (err) {
+      showToast(err.message, true);
+    }
   });
 
   document.getElementById("notif-config-form").addEventListener("submit", async (e) => {
@@ -936,46 +1537,142 @@ document.addEventListener("DOMContentLoaded", () => {
     e.preventDefault();
     const fileInput = document.getElementById("test-image-file");
     if (!fileInput.files.length) return;
+    const submitBtn = e.target.querySelector('button[type="submit"]');
     const fd = new FormData();
     fd.append("file", fileInput.files[0]);
     fd.append("camera_id", document.getElementById("test-image-cam").value.trim() || "SIM_IMAGE_TEST");
     fd.append("location", document.getElementById("test-image-loc").value.trim() || "Uploaded Test Frame");
     fd.append("create_incident", document.getElementById("test-image-incident").checked ? "true" : "false");
     const outEl = document.getElementById("image-test-result");
-    outEl.innerHTML = `<p class="muted">Running frame preprocessing and model inference...</p>`;
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Detecting...";
+    }
+    outEl.innerHTML = `<p class="muted">Running frame preprocessing and YOLO model inference...</p>`;
     try {
       const res = await api("/api/uploads/image", { method: "POST", body: fd });
       const detRows = (res.detections || []).length
-        ? `<table><thead><tr><th>Category</th><th>Label</th><th>Confidence</th><th>Severity</th><th>BBox</th></tr></thead><tbody>
+        ? `<table><thead><tr><th>Class</th><th>Category</th><th>Confidence</th><th>Severity</th><th>BBox</th></tr></thead><tbody>
             ${res.detections
               .map(
                 (d) =>
-                  `<tr><td>${esc(d.category)}</td><td>${esc(d.label)}</td><td>${Number(d.confidence).toFixed(2)}</td><td>${statusPill(d.severity)}</td><td><code>[${esc(d.bbox.join(", "))}]</code></td></tr>`
+                  `<tr><td><strong>${esc(d.label)}</strong></td><td>${esc(d.category)}</td><td>${d.confidence_pct !== undefined ? d.confidence_pct + "%" : (Number(d.confidence) * 100).toFixed(1) + "%"}</td><td>${severityPill(d.severity)}</td><td><code>[${esc(d.bbox.join(", "))}]</code></td></tr>`
               )
               .join("")}
           </tbody></table>`
-        : `<p class="muted">${esc(res.note || "0 detections on this image.")}</p>`;
+        : `<p class="muted">${esc(res.note || "0 detections on this image (honest YOLO result).")}</p>`;
+      const createdLinks = (res.created_incidents || []).length
+        ? `<div class="filter-row">${res.created_incidents
+            .map(
+              (inc) =>
+                `<button type="button" class="btn btn-success btn-sm" onclick="openIncidentModal('${esc(inc.id)}')">Inspect ${esc(inc.id)} (${esc(inc.severity.toUpperCase())})</button>`
+            )
+            .join("")}</div>`
+        : "";
       outEl.innerHTML = `
         <div class="compare-grid">
           <div>
+            <h4>Original Input</h4>
+            ${
+              res.original_image_data_url
+                ? `<img src="${res.original_image_data_url}" alt="Original Test Frame" />`
+                : `<p class="muted">Original unavailable.</p>`
+            }
+          </div>
+          <div>
+            <h4>Annotated Detection Output</h4>
             ${
               res.annotated_image_data_url
                 ? `<img src="${res.annotated_image_data_url}" alt="Annotated Test Frame" />`
                 : `<p class="muted">Preview unavailable.</p>`
             }
           </div>
-          <div class="stack">
-            <div class="row-between">
-              <div><span class="pill pill-sim">${esc(res.feed_label)}</span> ${statusPill(res.detector_ready ? "connected" : "simulated")}</div>
-              <span class="muted">${res.width}x${res.height} · ${res.inference_ms} ms (${esc(res.device)})</span>
-            </div>
-            <div class="muted">Model: <strong>${esc(res.detector_model)}</strong> · Detections: <strong>${res.detections_count}</strong> · Incidents created: <strong>${(res.created_incidents || []).length}</strong></div>
-            ${detRows}
+        </div>
+        <div class="stack">
+          <div class="row-between">
+            <div><span class="pill pill-sim">${esc(res.feed_label)}</span> ${statusPill(res.detector_ready ? "connected" : "simulated")}</div>
+            <span class="muted">${res.width}x${res.height} · ${res.inference_ms} ms (${esc(res.device)})</span>
           </div>
+          <div class="muted">Model: <strong>${esc(res.detector_model)}</strong> · Total: <strong>${res.detections_count}</strong> · Potholes: <strong>${res.pothole_count ?? 0}</strong> · Garbage: <strong>${res.garbage_count ?? 0}</strong> · Incidents created: <strong>${(res.created_incidents || []).length}</strong></div>
+          ${createdLinks}
+          ${detRows}
         </div>`;
     } catch (err) {
       outEl.innerHTML = `<div class="alert-banner">${esc(err.message)}</div>`;
       showToast(err.message, true);
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Run Image Test";
+      }
+    }
+  });
+
+  document.getElementById("video-process-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fileInput = document.getElementById("proc-video-file");
+    if (!fileInput.files.length) return;
+    const submitBtn = e.target.querySelector('button[type="submit"]');
+    const fd = new FormData();
+    fd.append("file", fileInput.files[0]);
+    fd.append("camera_id", document.getElementById("proc-video-cam").value.trim() || "SIM_VIDEO_01");
+    fd.append("location", document.getElementById("proc-video-loc").value.trim() || "Uploaded Street Clip");
+    fd.append("sample_every_n_frames", document.getElementById("proc-video-stride").value || "5");
+    fd.append("create_incidents", document.getElementById("proc-video-incident").checked ? "true" : "false");
+    const outEl = document.getElementById("video-process-result");
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Processing Video...";
+    }
+    outEl.innerHTML = `<p class="muted">Processing video frames through YOLO detector (please wait)...</p>`;
+    try {
+      const res = await api("/api/uploads/video/process", { method: "POST", body: fd });
+      const vidUrl = res.processed_video_url
+        ? `${res.processed_video_url}?token=${encodeURIComponent(state.token)}`
+        : "";
+      const createdLinks = (res.incidents_created || []).length
+        ? `<div class="filter-row">${res.incidents_created
+            .map(
+              (inc) =>
+                `<button type="button" class="btn btn-success btn-sm" onclick="openIncidentModal('${esc(inc.id)}')">Inspect ${esc(inc.id)} (${esc(inc.severity.toUpperCase())})</button>`
+            )
+            .join("")}</div>`
+        : "";
+      const stripHtml = (res.episode_previews || []).length
+        ? `<div class="video-strip">${res.episode_previews
+            .map(
+              (ep) => `<figure>
+                <img src="${evidenceUrl(ep.evidence_path)}" alt="Frame ${ep.frame_index}" />
+                <figcaption>Frame #${ep.frame_index} · ${esc((ep.labels || []).join(", "))} (${ep.max_confidence_pct}%)</figcaption>
+              </figure>`
+            )
+            .join("")}</div>`
+        : `<p class="muted">No defect episodes detected in sampled frames.</p>`;
+      outEl.innerHTML = `
+        <div class="stack">
+          <div class="row-between">
+            <div><span class="pill pill-sim">${esc(res.feed_label || "SIMULATED CCTV")}</span> ${statusPill(res.detector_ready ? "connected" : "simulated")}</div>
+            <span class="muted">Processed ${res.frames_processed} frame(s) @ <strong>${res.processing_fps} FPS</strong> · Avg: ${res.avg_inference_ms ?? 0} ms · P95: ${res.p95_inference_ms ?? 0} ms · Peak RAM: ${res.peak_rss_mb ?? 0} MB</span>
+          </div>
+          <div class="muted">Total detections: <strong>${res.total_detections}</strong> · Potholes: <strong>${res.pothole_detections}</strong> · Garbage: <strong>${res.garbage_detections}</strong> · Unique episodes: <strong>${res.unique_event_episodes}</strong> (Pothole: ${res.pothole_episodes ?? 0}, Garbage: ${res.garbage_episodes ?? 0}) · Incidents created: <strong>${(res.incidents_created || []).length}</strong></div>
+          ${res.note ? `<p class="muted">${esc(res.note)}</p>` : ""}
+          ${createdLinks}
+          ${stripHtml}
+          ${
+            vidUrl
+              ? `<div><a class="btn btn-secondary btn-sm" href="${vidUrl}" target="_blank">Download Annotated Video</a></div>`
+              : ""
+          }
+        </div>`;
+      loadAllActive({ background: true });
+    } catch (err) {
+      outEl.innerHTML = `<div class="alert-banner">${esc(err.message)}</div>`;
+      showToast(err.message, true);
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Process Video";
+      }
     }
   });
 
@@ -988,6 +1685,7 @@ document.addEventListener("DOMContentLoaded", () => {
           username: document.getElementById("usr-username").value.trim(),
           password: document.getElementById("usr-password").value,
           role: document.getElementById("usr-role").value,
+          department_id: (document.getElementById("usr-dept-id") || {}).value || null,
           email: document.getElementById("usr-email").value.trim() || null,
           is_active: true,
         }),

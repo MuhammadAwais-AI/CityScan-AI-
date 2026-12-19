@@ -145,44 +145,77 @@ def apply_class_nms(detections: list[Detection], iou_threshold: float = 0.45) ->
     return kept
 
 
+def _detection_color_bgr(det: Detection) -> tuple[int, int, int]:
+    """Return high-contrast BGR box color based on detected class/category."""
+    lbl = det.label.strip().lower()
+    cat = det.category.strip().lower()
+    if "pothole" in lbl or cat == "road_damage":
+        return (36, 68, 239)  # Red-orange for potholes / road damage
+    if "garbage" in lbl or "litter" in lbl or "bin" in lbl or cat in (
+        "garbage_accumulation",
+        "street_litter",
+        "overflowing_dustbin",
+    ):
+        return (11, 158, 245)  # Amber-orange for garbage / litter
+    return (0, 165, 255)
+
+
 def draw_detections(
     frame: np.ndarray,
     detections: list[Detection],
     camera_id: str | None = None,
     captured_at: datetime | None = None,
+    extra_label: str | None = None,
 ) -> np.ndarray:
-    """Return a copy of frame annotated with bounding boxes, labels, and optional stamp."""
+    """Return a copy of frame annotated with bounding boxes, class %, and optional stamp."""
     annotated = frame.copy()
+    h, w = annotated.shape[:2]
     for det in detections:
         x1, y1, x2, y2 = det.bbox
-        cv2.rectangle(annotated, (x1, y1), (x2, y2), (0, 165, 255), 2)
-        text = f"{det.category} ({det.confidence:.2f})"
-        text_y = max(20, y1 - 8)
+        x1 = max(0, min(w - 1, int(x1)))
+        y1 = max(0, min(h - 1, int(y1)))
+        x2 = max(0, min(w - 1, int(x2)))
+        y2 = max(0, min(h - 1, int(y2)))
+        color = _detection_color_bgr(det)
+        cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2)
+        display_name = det.label.strip() if det.label and det.label.strip() else det.category
+        text = f"{display_name} {det.confidence * 100.0:.1f}%"
+        (tw, th), baseline = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.52, 1)
+        box_y1 = max(26 if (camera_id or captured_at or extra_label) else 0, y1 - th - baseline - 6)
+        cv2.rectangle(
+            annotated,
+            (x1, box_y1),
+            (min(w - 1, x1 + tw + 8), min(h - 1, box_y1 + th + baseline + 6)),
+            color,
+            -1,
+        )
         cv2.putText(
             annotated,
             text,
-            (x1, text_y),
+            (x1 + 4, box_y1 + th + 2),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.55,
-            (0, 165, 255),
-            2,
+            0.52,
+            (255, 255, 255),
+            1,
             cv2.LINE_AA,
         )
 
-    if camera_id or captured_at:
+    if camera_id or captured_at or extra_label:
         stamp_parts = []
         if camera_id:
             stamp_parts.append(camera_id)
         if captured_at:
             stamp_parts.append(captured_at.strftime("%Y-%m-%d %H:%M:%S UTC"))
+        if extra_label:
+            stamp_parts.append(extra_label)
         stamp = " | ".join(stamp_parts)
-        cv2.rectangle(annotated, (0, 0), (annotated.shape[1], 26), (20, 20, 20), -1)
+        cv2.rectangle(annotated, (0, 0), (w, 26), (20, 20, 20), -1)
         cv2.putText(
             annotated,
             stamp,
             (8, 18),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.5,
+            0.48,
             (255, 255, 255),
             1,
             cv2.LINE_AA,
@@ -468,6 +501,18 @@ class YOLODetector(BaseDetector):
     def load_error(self) -> str | None:
         return self._load_error
 
+    @property
+    def class_names(self) -> dict[int, str]:
+        """Inspect actual class ID -> label mapping embedded in the loaded YOLO checkpoint."""
+        if self._model is None:
+            return {}
+        raw = getattr(self._model, "names", {}) or {}
+        if isinstance(raw, dict):
+            return {int(k): str(v) for k, v in raw.items()}
+        if isinstance(raw, (list, tuple)):
+            return {idx: str(name) for idx, name in enumerate(raw)}
+        return {}
+
     def get_health(self) -> dict[str, Any]:
         """Return YOLO model status, thresholds, category map, and latency telemetry."""
         caps = get_hardware_capabilities()
@@ -528,6 +573,7 @@ class YOLODetector(BaseDetector):
                     severity=CATEGORY_SEVERITY_DEFAULTS.get(category, "medium"),
                     metadata={
                         "model_class_id": cls_id,
+                        "model_name": self.model_name,
                         "device": self._device,
                         "model_profile": self._model_profile,
                     },
@@ -667,19 +713,35 @@ def create_detector(
                 return coco_det
         return UnconfiguredModelDetector(model_path)
 
-    detector = YOLODetector(
-        model_path=model_path,
-        device=settings.cv_device,
-        confidence_threshold=settings.confidence_threshold,
-        iou_threshold=settings.iou_threshold,
-        confirmation_frames=settings.detection_confirmation_frames,
-        confirmation_window_seconds=settings.detection_confirmation_window_seconds,
-        class_mapping=class_mapping,
-        category_thresholds=category_thresholds,
-        model_loader=model_loader,
-        model_profile=settings.yolo_model_profile,
-        imgsz=settings.yolo_imgsz,
-    )
+    from app.detection.cityscan_detector import CityScanDetector
+
+    if settings.yolo_model_profile == "cleanliness_custom":
+        detector: YOLODetector = CityScanDetector(
+            model_path=model_path,
+            device=settings.cv_device,
+            confidence_threshold=settings.confidence_threshold,
+            iou_threshold=settings.iou_threshold,
+            confirmation_frames=settings.detection_confirmation_frames,
+            confirmation_window_seconds=settings.detection_confirmation_window_seconds,
+            class_mapping=class_mapping,
+            category_thresholds=category_thresholds,
+            model_loader=model_loader,
+            imgsz=settings.yolo_imgsz,
+        )
+    else:
+        detector = YOLODetector(
+            model_path=model_path,
+            device=settings.cv_device,
+            confidence_threshold=settings.confidence_threshold,
+            iou_threshold=settings.iou_threshold,
+            confirmation_frames=settings.detection_confirmation_frames,
+            confirmation_window_seconds=settings.detection_confirmation_window_seconds,
+            class_mapping=class_mapping,
+            category_thresholds=category_thresholds,
+            model_loader=model_loader,
+            model_profile=settings.yolo_model_profile,
+            imgsz=settings.yolo_imgsz,
+        )
     if not detector.is_ready:
         return UnconfiguredModelDetector(model_path, reason=detector.load_error)
     return detector

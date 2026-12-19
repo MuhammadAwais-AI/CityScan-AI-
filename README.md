@@ -2,7 +2,7 @@
 
 Autonomous 24/7 smart-city cleanliness & urban-issue monitoring, evidence capture, authority alerting, and 24-hour resolution verification platform.
 
-> **Honesty & Readiness Note:** CityScan AI includes a working FastAPI backend, modular video ingestion (`MediaMTX` / `FFmpeg` / `GStreamer` / `OpenCV`), shared batched YOLO inference with bounded queues, PostgreSQL + Alembic migrations (with SQLite WAL fallback), Redis bounded queues/cache (with local fallback), MinIO/S3 evidence storage (with local fallback), Docker Compose stack, 24-hour verification scheduler, multi-stream benchmarking, and web command center. **No trained `.pt` detection weights, physical CCTV camera, or dataset are bundled** — when `YOLO_MODEL_PATH` is missing, CityScan AI runs `UnconfiguredModelDetector` without fabricating fake detections.
+> **Honesty & Readiness Note:** CityScan AI includes both a **Streamlit Community Cloud** interface (`streamlit_app.py`) and the full **FastAPI + Web Command Center** backend (`app/main.py`). The custom-trained YOLO model at `models/cityscan_detector.pt` (`18.26 MB`, classes `{0: 'pothole', 1: 'garbage'}`) is included in this repository and loaded directly without retraining or duplicating weights. When `YOLO_MODEL_PATH` is missing, CityScan AI falls back to `UnconfiguredModelDetector` without fabricating fake detections. **No physical CCTV cameras are attached** — uploaded images, prerecorded videos, and uploaded before/after 24-hour verification checks are explicitly labeled `SIMULATED`, `SIMULATED CCTV`, or `ADMIN UPLOADED — DEMO MODE`.
 
 ## Problem Statement
 
@@ -74,13 +74,15 @@ CityScan AI/
 │   ├── main.py                    # FastAPI app, lifespan workers, REST API, static UI
 │   ├── runtime.py                 # Lifecycle-managed AppRuntime wiring all services
 │   ├── security.py                # RTSP masking, constant-time login, HMAC session tokens
+│   ├── detection/
+│   │   └── cityscan_detector.py   # Reusable single-load custom YOLO detector (pothole + garbage)
 │   ├── cv_engine/
 │   │   ├── camera_stream.py       # Multi-backend stream wrapper, auto-reconnect, health & drop metrics
 │   │   ├── detector.py            # YOLODetector (single & batched), TemporalConfirmationFilter
 │   │   ├── inference_service.py   # BoundedFrameQueue & SharedInferenceService worker pool
 │   │   └── ingestion.py           # Modular FFmpeg, GStreamer, MediaMTX & OpenCV ingestion backends
 │   ├── database/
-│   │   ├── models.py              # 12 ORM tables (cameras, incidents, verifications, users, audit_logs...)
+│   │   ├── models.py              # ORM tables (cameras, incidents, verifications, users, teams, audit_logs...)
 │   │   ├── repositories.py        # Repository abstractions for cameras, incidents, evidence, RBAC, audit
 │   │   └── session.py             # SQLAlchemy pooling (PostgreSQL) & SQLite WAL fallback
 │   └── services/
@@ -89,8 +91,15 @@ CityScan AI/
 │       ├── monitoring_worker.py   # Continuous frame-sampling worker
 │       ├── notification_service.py# Authority alerts (SMTP w/ retries or simulated mode)
 │       ├── redis_service.py       # Bounded queues, DLQ & TTL cache with local fallback
+│       ├── report_service.py      # Analytics summary and CSV/PDF/XLSX report exports
 │       ├── storage_service.py     # MinIO/S3 object storage with local disk fallback
-│       └── verification_service.py# Persistent 24h job recovery, multi-frame check, admin review
+│       └── verification_service.py# Persistent 24h job recovery, before/after upload check, admin review
+├── .streamlit/
+│   └── config.toml                # Streamlit dark theme and server config
+├── models/
+│   └── cityscan_detector.pt       # Trained custom YOLO model (18.26 MB, classes: pothole, garbage)
+├── streamlit_app.py               # Streamlit Community Cloud entry point
+├── packages.txt                   # Linux system libraries for OpenCV on Streamlit Cloud
 ├── configs/                       # Separate environment profiles (dev, demo, prod)
 ├── data/
 │   ├── evidence/                  # Saved original & annotated incident/verification JPGs
@@ -342,12 +351,48 @@ Test modules:
 
 ## Known Limitations
 
-1. **No pre-trained urban-cleanliness model bundled:** Generic COCO YOLO models do not include urban waste piles, overflowing dustbins, or potholes. You must supply a trained `.pt` file at `YOLO_MODEL_PATH` to produce real AI detections (see [MODEL_TRAINING_GUIDE.md](MODEL_TRAINING_GUIDE.md)).
-2. **CPU-only inference speed & 100-camera production unvalidated:** On an Intel Core i5 8th Gen laptop without an NVIDIA GPU, YOLO runs on CPU (`CV_DEVICE=cpu`). Full 100-camera live RTSP decoding + AI inference requires dedicated multi-core/GPU server hardware and MediaMTX/PostgreSQL/Redis/MinIO validation.
-3. **Email delivery requires SMTP credentials:** Without `SMTP_HOST` and `SMTP_FROM_EMAIL`, alerts run in clearly labeled `simulated` mode and are logged to SQLite without claiming external email delivery.
+1. **Simulated Cameras & Demo Mode:** Live physical CCTV cameras are not bundled or connected on Streamlit Community Cloud. Uploaded images, prerecorded videos, and uploaded before/after 24-hour verification checks are clearly labeled `SIMULATED`, `SIMULATED CCTV`, or `ADMIN UPLOADED — DEMO MODE`.
+2. **Ephemeral Cloud Storage (Streamlit Community Cloud):** On free Streamlit Community Cloud hosting, the local SQLite database and saved evidence images reset when the container sleeps or redeploys. Export CSV reports regularly for permanent records.
+3. **CPU-only inference speed & 100-camera production unvalidated:** On an Intel Core i5 8th Gen laptop without an NVIDIA GPU, YOLO runs on CPU (`CV_DEVICE=cpu`). Full 100-camera live RTSP decoding + AI inference requires dedicated multi-core/GPU server hardware and MediaMTX/PostgreSQL/Redis/MinIO validation.
+4. **Email delivery requires SMTP credentials:** Without `SMTP_HOST` and `SMTP_FROM_EMAIL`, alerts run in clearly labeled `simulated` mode and are logged to SQLite without claiming external email delivery.
 
 ## Roadmap
 
 - Train and benchmark custom YOLO11/YOLOv8 urban cleanliness + road damage weights (`garbage_detector.pt`).
 - Hardware benchmark with 25–100 live RTSP CCTV feeds through MediaMTX + NVIDIA TensorRT/CUDA GPU worker nodes.
 - Geographic ward heatmaps and webhook / Slack / WhatsApp authority alert channels.
+
+---
+
+## Custom Model Integration (`models/cityscan_detector.pt`)
+
+CityScan AI integrates a reusable `CityScanDetector` (`app/detection/cityscan_detector.py`) loaded once per worker/runtime and reused across image uploads, prerecorded video processing, and simulated CCTV feeds:
+
+- **Default Weights Path:** `./models/cityscan_detector.pt` (configurable via `YOLO_MODEL_PATH`, 18.26 MB — included directly in Git, below GitHub's 100 MB limit so Git LFS is not required)
+- **Device Selection:** `CV_DEVICE=auto` (uses CUDA GPU when available, automatic CPU fallback)
+- **Verified Checkpoint Classes:** `{0: 'pothole', 1: 'garbage'}` (`yolo11s.pt`, 2 classes, 18.26 MB, `imgsz=640`, trained 30 epochs)
+- **Image Detection:** `POST /api/uploads/image` — JPG/JPEG/PNG/BMP/WEBP upload, returns original & annotated previews, total/pothole/garbage counts, confidence %, bounding boxes, and saved evidence path.
+- **Video Processing:** `POST /api/uploads/video/process` — streaming frame-by-frame processing on MP4/AVI/MOV/MKV/WEBM, writes annotated video (`GET /api/uploads/processed/{filename}`), tracks FPS, latency (avg/P95), peak RSS memory, and creates deduplicated incidents from clean original episode frames without double inference.
+- **Simulated CCTV Previews:** `MonitoringWorker` overlays bounding boxes, class names, confidence %, UTC timestamp, detection count, and `[SIMULATED CCTV]` stamp on `/api/cameras/{camera_id}/preview`.
+- **Issue Lifecycle Statuses:** `New`, `Under review`, `Assigned`, `Reported`, `In Progress`, `Resolved`, `Reopened` (issues are never auto-marked `Resolved` without verification).
+- **Dashboard Metrics:** `/api/overview` computes accurate SQL totals across `DetectionResult` rows, recent detections, active model metadata, class names, device, and processing FPS.
+
+### Verified Run & Test Commands
+
+```powershell
+# Run full automated test suite
+.\.venv\Scripts\python.exe -m pytest -q
+
+# Start FastAPI backend + web command center (http://127.0.0.1:8000)
+.\.venv\Scripts\python.exe scripts\run_server.py --demo-mode
+
+# Start Streamlit web app (http://localhost:8501 — also used on Streamlit Community Cloud)
+.\.venv\Scripts\streamlit.exe run streamlit_app.py
+```
+
+### Measured CPU Performance (`models/cityscan_detector.pt`, `imgsz=640`, CPU)
+
+- **PyTorch / Ultralytics:** PyTorch `2.12.0+cpu` (CUDA unavailable), Ultralytics `8.4.239`
+- **Model Load Time:** `0.3247 s` (RSS delta: `207.4 MB` → `262.6 MB`)
+- **Image Inference (warm, 640×480):** `134.65 ms` avg (`124.07–153.50 ms`), CPU `97.3%`
+- **Video Processing (`data/test_videos/city_test_1.mp4`, 18 sampled frames):** `7.02 FPS`, avg `137.81 ms`, P95 `159.11 ms`, peak RSS `411.9 MB`

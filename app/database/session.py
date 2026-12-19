@@ -91,8 +91,41 @@ def _ensure_sqlite_schema_upgrades(engine: Engine) -> None:
 
         inc_rows = conn.execute(text("PRAGMA table_info(incidents)")).fetchall()
         inc_cols = {row[1] for row in inc_rows}
-        if "assigned_to" not in inc_cols:
-            conn.execute(text("ALTER TABLE incidents ADD COLUMN assigned_to VARCHAR(120)"))
+        incident_migrations = (
+            ("assigned_to", "VARCHAR(120)"),
+            ("department_id", "VARCHAR(64)"),
+            ("team_id", "VARCHAR(64)"),
+            ("detection_class", "VARCHAR(64)"),
+            ("affected_area_pct", "FLOAT"),
+            ("rejection_reason", "TEXT"),
+        )
+        for col_name, col_ddl in incident_migrations:
+            if col_name not in inc_cols:
+                conn.execute(text(f"ALTER TABLE incidents ADD COLUMN {col_name} {col_ddl}"))
+
+        ver_rows = conn.execute(text("PRAGMA table_info(verifications)")).fetchall()
+        ver_cols = {row[1] for row in ver_rows}
+        ver_migrations = (
+            ("evidence_source", "VARCHAR(64) NOT NULL DEFAULT 'camera'"),
+            ("original_detection_count", "INTEGER"),
+            ("new_detection_count", "INTEGER"),
+            ("comparison_result", "VARCHAR(64)"),
+        )
+        for col_name, col_ddl in ver_migrations:
+            if col_name not in ver_cols:
+                conn.execute(text(f"ALTER TABLE verifications ADD COLUMN {col_name} {col_ddl}"))
+
+        notif_rows = conn.execute(text("PRAGMA table_info(notifications)")).fetchall()
+        notif_cols = {row[1] for row in notif_rows}
+        if "is_read" not in notif_cols:
+            conn.execute(text("ALTER TABLE notifications ADD COLUMN is_read BOOLEAN NOT NULL DEFAULT 0"))
+        if "read_at" not in notif_cols:
+            conn.execute(text("ALTER TABLE notifications ADD COLUMN read_at DATETIME"))
+
+        user_rows = conn.execute(text("PRAGMA table_info(users)")).fetchall()
+        user_cols = {row[1] for row in user_rows}
+        if "department_id" not in user_cols:
+            conn.execute(text("ALTER TABLE users ADD COLUMN department_id VARCHAR(64)"))
 
 
 def init_db(engine: Engine | None = None) -> Engine:

@@ -137,6 +137,9 @@ def _create_sample_video(path: Path, frame_count: int = 4) -> Path:
 def test_unconfigured_detector_never_fabricates_incidents(tmp_path: Path) -> None:
     video_path = _create_sample_video(tmp_path / "clean_street.avi")
     _settings, engine, camera_manager, incident_service = _setup_env(tmp_path)
+    unconfigured_settings = _settings.model_copy(
+        update={"yolo_model_path": str(tmp_path / "missing_weights.pt")}
+    )
     try:
         camera_manager.register_camera(
             camera_id="demo-clean",
@@ -147,6 +150,7 @@ def test_unconfigured_detector_never_fabricates_incidents(tmp_path: Path) -> Non
         worker = MonitoringWorker(
             camera_manager=camera_manager,
             incident_service=incident_service,
+            settings=unconfigured_settings,
         )
         summary = worker.run_once()
         assert summary["sampled"] == 1

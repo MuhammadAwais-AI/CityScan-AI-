@@ -29,7 +29,7 @@
         <div id="login-error" class="alert-banner hidden"></div>
         <button type="submit" class="btn btn-primary full-width">Sign In to Command Center</button>
       </form>
-      <p class="hint">Protected administration console. Camera RTSP passwords remain masked at all times.</p>
+      <p class="hint">Local SQLite persistence · Real YOLO pothole &amp; garbage detection · Simulated inputs &amp; demo verification clearly labeled.</p>
     </div>
   </section>
 
@@ -52,6 +52,7 @@
         <button class="nav-item" data-tab="verifications">24h Verification</button>
         <button class="nav-item" data-tab="notifications">Alerts &amp; Config</button>
         <button class="nav-item" data-tab="cameras">Camera Management</button>
+        <button class="nav-item" data-tab="departments">Departments &amp; Teams</button>
         <button class="nav-item" data-tab="users">Users &amp; Admins</button>
         <button class="nav-item" data-tab="config">Reports &amp; Settings</button>
         <button class="nav-item" data-tab="health">System Health</button>
@@ -91,6 +92,34 @@
             <div id="status-bars" class="bar-list"></div>
           </div>
         </div>
+        <div class="two-col">
+          <div class="card">
+            <h3>Incidents by Department</h3>
+            <div id="department-bars" class="bar-list"></div>
+          </div>
+          <div class="card">
+            <h3>24h Verification Outcomes</h3>
+            <div id="verification-bars" class="bar-list"></div>
+          </div>
+        </div>
+        <div class="two-col">
+          <div class="card">
+            <h3>Incidents Over Time</h3>
+            <div id="timeline-bars" class="bar-list"></div>
+          </div>
+          <div class="card">
+            <h3>Department Performance</h3>
+            <div id="dept-perf-table" class="table-wrap"></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Active Model Information</h3>
+          <div id="overview-model-info" class="table-wrap"></div>
+        </div>
+        <div class="card">
+          <h3>Recent Detections</h3>
+          <div id="overview-recent-detections" class="table-wrap"></div>
+        </div>
         <div class="card">
           <h3>Recent Incidents</h3>
           <div id="overview-recent-incidents" class="table-wrap"></div>
@@ -120,6 +149,21 @@
           </form>
           <div id="image-test-result" class="stack" style="margin-top:0.85rem;"></div>
         </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>Video Detection Processor <span class="pill pill-sim">SIMULATED CCTV</span></h3>
+            <span class="muted">Run YOLO inference frame-by-frame on an MP4/AVI video, save annotated footage, and create deduplicated incidents</span>
+          </div>
+          <form id="video-process-form" class="filter-row">
+            <input type="file" id="proc-video-file" accept=".mp4,.avi,.mov,.mkv,.webm" required />
+            <input type="text" id="proc-video-cam" value="SIM_VIDEO_01" placeholder="Camera ID" />
+            <input type="text" id="proc-video-loc" value="Uploaded Street Clip" placeholder="Location" />
+            <input type="number" id="proc-video-stride" value="5" min="1" max="60" title="Sample every N frames" style="width:95px;" />
+            <label class="checkbox-row"><input type="checkbox" id="proc-video-incident" checked /><span>Record incidents</span></label>
+            <button type="submit" class="btn btn-secondary">Process Video</button>
+          </form>
+          <div id="video-process-result" class="stack" style="margin-top:0.85rem;"></div>
+        </div>
       </section>
 
       <!-- TAB: INCIDENTS & EVIDENCE GALLERY -->
@@ -127,35 +171,74 @@
         <div class="card">
           <h3>Filter &amp; Export Reports</h3>
           <form id="incident-filter-form" class="filter-row">
+            <input type="text" id="filter-search" placeholder="Search ID / location / camera..." />
             <select id="filter-status">
               <option value="">All Statuses</option>
+              <option value="Detected">Detected</option>
               <option value="New">New</option>
+              <option value="Under review">Under review</option>
               <option value="Reported">Reported</option>
+              <option value="Assigned">Assigned</option>
               <option value="In Progress">In Progress</option>
+              <option value="Resolved — Pending Verification">Resolved — Pending Verification</option>
               <option value="Resolved">Resolved</option>
+              <option value="Verified Resolved">Verified Resolved</option>
               <option value="Reopened">Reopened</option>
+              <option value="Rejected">Rejected</option>
+              <option value="Unable to Verify">Unable to Verify</option>
             </select>
             <select id="filter-category">
               <option value="">All Categories</option>
-              <option value="street_litter">Street Litter</option>
+              <option value="road_damage">Road Damage (Pothole)</option>
               <option value="garbage_accumulation">Garbage Accumulation</option>
+              <option value="street_litter">Street Litter</option>
               <option value="overflowing_dustbin">Overflowing Dustbin</option>
-              <option value="road_damage">Road Damage</option>
               <option value="waterlogging">Waterlogging</option>
               <option value="visible_smoke">Visible Smoke</option>
               <option value="visible_dust_cloud">Visible Dust Cloud</option>
             </select>
+            <select id="filter-severity">
+              <option value="">All Severities</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="critical">Critical</option>
+            </select>
+            <select id="filter-department">
+              <option value="">All Departments</option>
+            </select>
+            <select id="filter-team">
+              <option value="">All Teams</option>
+            </select>
             <input type="date" id="filter-start-date" title="Start Date" />
             <input type="date" id="filter-end-date" title="End Date" />
             <button type="submit" class="btn btn-primary">Apply</button>
-            <button type="button" id="export-csv-btn" class="btn btn-secondary">Export CSV</button>
+            <button type="button" id="clear-filters-btn" class="btn btn-ghost">Clear</button>
+            <button type="button" id="export-csv-btn" class="btn btn-success">Export CSV</button>
+            <button type="button" id="export-xlsx-btn" class="btn btn-secondary">Export Excel</button>
+            <button type="button" id="export-pdf-btn" class="btn btn-secondary">Export PDF</button>
             <button type="button" id="export-json-btn" class="btn btn-secondary">Export JSON</button>
           </form>
         </div>
 
         <div class="card">
-          <h3>Evidence Gallery</h3>
+          <div class="card-head">
+            <h3>Original &amp; Annotated Evidence Gallery</h3>
+            <div class="segmented" id="gallery-mode-toggle" role="group" aria-label="Evidence display mode">
+              <button type="button" class="seg-btn active" data-mode="both">Side-by-Side</button>
+              <button type="button" class="seg-btn" data-mode="annotated">Annotated</button>
+              <button type="button" class="seg-btn" data-mode="original">Original</button>
+            </div>
+          </div>
           <div id="evidence-gallery" class="gallery-grid"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>Incident History</h3>
+            <span id="incident-history-count" class="muted">0 incident(s)</span>
+          </div>
+          <div id="incidents-history-table" class="table-wrap"></div>
         </div>
       </section>
 
@@ -171,6 +254,41 @@
 
       <!-- TAB: 24-HOUR VERIFICATION -->
       <section id="tab-verifications" class="tab-panel">
+        <div class="card">
+          <div class="card-head">
+            <h3>Simulated 24-Hour Verification (Before / After Upload) <span class="pill pill-sim">ADMIN UPLOADED — DEMO MODE</span></h3>
+            <span class="muted">Runs real YOLO detection and background scene similarity check without waiting 24 hours</span>
+          </div>
+          <form id="demo-verify-tab-form" class="stack">
+            <div class="two-col">
+              <label>
+                <span>Select Incident</span>
+                <select id="ver-tab-incident" required>
+                  <option value="">Choose an incident...</option>
+                </select>
+              </label>
+              <label>
+                <span>Verification Notes (optional)</span>
+                <input type="text" id="ver-tab-notes" placeholder="e.g. Post-repair photo submitted by field team" />
+              </label>
+            </div>
+            <div class="two-col">
+              <label>
+                <span>Before Image (optional — defaults to saved original incident evidence)</span>
+                <input type="file" id="ver-tab-before" accept=".jpg,.jpeg,.png,.bmp,.webp" />
+              </label>
+              <label>
+                <span>After Image (required — checked by YOLO model for remaining defects)</span>
+                <input type="file" id="ver-tab-after" accept=".jpg,.jpeg,.png,.bmp,.webp" required />
+              </label>
+            </div>
+            <div class="filter-row">
+              <button type="submit" id="ver-tab-submit-btn" class="btn btn-primary">Run Simulated 24h Verification</button>
+              <span class="muted">Clear images with no detected defect enter <strong>Pending Review</strong> until confirmed by admin.</span>
+            </div>
+          </form>
+          <div id="ver-tab-result" class="stack" style="margin-top:0.5rem;"></div>
+        </div>
         <div class="card">
           <h3>Scheduled 24-Hour Verification Jobs &amp; Countdowns</h3>
           <div id="scheduled-jobs-table" class="table-wrap"></div>
@@ -214,7 +332,10 @@
           <div class="card">
             <div class="card-head">
               <h3>Alert &amp; Notification History</h3>
-              <button id="retry-failed-notifs-btn" class="btn btn-secondary">Retry Failed</button>
+              <div class="filter-row">
+                <button id="mark-all-read-btn" class="btn btn-secondary btn-sm">Mark All Read</button>
+                <button id="retry-failed-notifs-btn" class="btn btn-secondary btn-sm">Retry Failed</button>
+              </div>
             </div>
             <div id="notifications-table" class="table-wrap"></div>
           </div>
@@ -293,6 +414,40 @@
         </div>
       </section>
 
+      <!-- TAB: DEPARTMENTS & TEAMS -->
+      <section id="tab-departments" class="tab-panel">
+        <div class="two-col">
+          <div class="card">
+            <h3>Create Department</h3>
+            <form id="dept-create-form" class="stack">
+              <label><span>Code (e.g. PARKS)</span><input type="text" id="dept-code" required minlength="2" maxlength="16" placeholder="PARKS" /></label>
+              <label><span>Department Name</span><input type="text" id="dept-name" required placeholder="Parks &amp; Greenery" /></label>
+              <label><span>Contact Email (optional)</span><input type="email" id="dept-email" placeholder="dept@city.gov" /></label>
+              <label><span>Description</span><input type="text" id="dept-desc" placeholder="Responsibilities" /></label>
+              <button type="submit" class="btn btn-primary">Add Department</button>
+            </form>
+          </div>
+          <div class="card">
+            <h3>Create Operational Team</h3>
+            <form id="team-create-form" class="stack">
+              <label><span>Department</span><select id="team-dept-id" required></select></label>
+              <label><span>Team Name</span><input type="text" id="team-name" required placeholder="Zone B Rapid Crew" /></label>
+              <label><span>Assigned Zone</span><input type="text" id="team-zone" value="All Zones" /></label>
+              <label><span>Team Lead (optional)</span><input type="text" id="team-lead" placeholder="Lead name" /></label>
+              <button type="submit" class="btn btn-secondary">Add Team</button>
+            </form>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Department Workload &amp; Resolution Performance</h3>
+          <div id="dept-workload-table" class="table-wrap"></div>
+        </div>
+        <div class="card">
+          <h3>Teams &amp; Active Assignments</h3>
+          <div id="teams-workload-table" class="table-wrap"></div>
+        </div>
+      </section>
+
       <!-- TAB: USERS & ADMINS -->
       <section id="tab-users" class="tab-panel">
         <div class="two-col">
@@ -304,11 +459,16 @@
               <label>
                 <span>Role</span>
                 <select id="usr-role">
-                  <option value="viewer">Viewer (Read-only)</option>
-                  <option value="operator" selected>Operator (Cameras &amp; Incidents)</option>
-                  <option value="admin">Admin (Full System)</option>
+                  <option value="viewer">Read-only Viewer</option>
+                  <option value="inspection_officer">Inspection Officer (Verification)</option>
+                  <option value="department_operator">Department Operator</option>
+                  <option value="department_admin">Department Administrator</option>
+                  <option value="super_admin">Super Administrator</option>
+                  <option value="operator" selected>Operator (Legacy)</option>
+                  <option value="admin">Admin (Legacy Full)</option>
                 </select>
               </label>
+              <label><span>Department (optional)</span><select id="usr-dept-id"><option value="">All / None</option></select></label>
               <label><span>Email (optional)</span><input type="email" id="usr-email" placeholder="operator@city.gov" /></label>
               <button type="submit" class="btn btn-primary">Save User Account</button>
             </form>
@@ -335,7 +495,17 @@
             <pre id="digest-json" class="code-box"></pre>
           </div>
           <div class="card">
-            <h3>Sanitized System Configuration</h3>
+            <h3>Detection &amp; Severity Thresholds</h3>
+            <p class="muted" style="margin-bottom:0.6rem;">Rules use 2D image pixel-area ratios and counts only — no physical dimensions are claimed.</p>
+            <form id="threshold-config-form" class="stack">
+              <div class="two-col">
+                <label><span>Confidence Threshold (0.05–0.99)</span><input type="number" step="0.01" min="0.05" max="0.99" id="thr-conf" /></label>
+                <label><span>IoU Threshold (0.05–0.99)</span><input type="number" step="0.01" min="0.05" max="0.99" id="thr-iou" /></label>
+              </div>
+              <label><span>Duplicate Incident Cooldown (seconds)</span><input type="number" step="1" min="0" id="thr-cooldown" /></label>
+              <button type="submit" class="btn btn-primary">Save Detection Thresholds</button>
+            </form>
+            <h3 style="margin-top:1.1rem;">Sanitized System Configuration</h3>
             <p class="muted" style="margin-bottom:0.6rem;">Secrets, passwords, and RTSP credentials are intentionally omitted.</p>
             <div id="runtime-config-table" class="table-wrap"></div>
           </div>

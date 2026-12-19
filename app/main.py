@@ -7,7 +7,9 @@ import csv
 import io
 import json
 import logging
+import shutil
 import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,10 +27,18 @@ from pydantic import BaseModel, Field
 from app.config import Settings, get_settings
 from app.cv_engine.camera_stream import ConnectionStatus, FramePacket, SourceType
 from app.cv_engine.detector import discover_models, draw_detections, get_hardware_capabilities
+from app.detection.cityscan_detector import CityScanDetector, stream_process_video
 from app.cv_engine.ingestion import generate_mediamtx_config, get_ingestion_capabilities
 from app.database.models import IncidentStatus, ensure_utc
 from app.runtime import AppRuntime
 from app.scale_profiles import list_scale_profiles
+from app.services.report_service import (
+    compute_analytics_summary,
+    generate_csv_report,
+    generate_pdf_report,
+    generate_xlsx_report,
+)
+from app.services.incident_service import RESOLVED_INCIDENT_STATUSES
 from app.security import (
     RateLimiter,
     create_access_token,
@@ -75,7 +85,64 @@ class IncidentStatusRequest(BaseModel):
 
 class IncidentAssignRequest(BaseModel):
     assigned_to: str | None = Field(default=None, max_length=120)
+    department_id: str | None = None
+    team_id: str | None = None
     notes: str | None = None
+
+
+class IncidentManualCreateRequest(BaseModel):
+    camera_id: str = Field(min_length=2, max_length=64)
+    location: str = Field(min_length=1, max_length=255)
+    category: str = Field(min_length=2, max_length=64)
+    severity: str = Field(default="medium")
+    department_id: str | None = None
+    detection_class: str | None = None
+    admin_notes: str | None = None
+    is_simulated: bool = True
+
+
+class IncidentEditRequest(BaseModel):
+    severity: str | None = None
+    department_id: str | None = None
+    team_id: str | None = None
+    assigned_to: str | None = None
+    location: str | None = None
+    admin_notes: str | None = None
+    rejection_reason: str | None = None
+
+
+class DepartmentCreateRequest(BaseModel):
+    code: str = Field(min_length=2, max_length=16)
+    name: str = Field(min_length=2, max_length=120)
+    description: str | None = None
+    contact_email: str | None = None
+
+
+class TeamCreateRequest(BaseModel):
+    department_id: str
+    name: str = Field(min_length=2, max_length=120)
+    zone: str = Field(default="All Zones", max_length=64)
+    lead_name: str | None = None
+    contact_email: str | None = None
+
+
+class UserStatusRequest(BaseModel):
+    is_active: bool
+
+
+class UserResetPasswordRequest(BaseModel):
+    new_password: str = Field(min_length=6, max_length=128)
+
+
+class UserRoleUpdateRequest(BaseModel):
+    role: str
+    department_id: str | None = None
+
+
+class ThresholdSettingsRequest(BaseModel):
+    confidence_threshold: float = Field(ge=0.05, le=0.99)
+    iou_threshold: float = Field(ge=0.05, le=0.99)
+    incident_cooldown_seconds: float | None = Field(default=None, ge=0.0)
 
 
 class AdminReviewRequest(BaseModel):
@@ -98,6 +165,7 @@ class UserCreateRequest(BaseModel):
     username: str = Field(min_length=2, max_length=64)
     password: str = Field(min_length=6, max_length=128)
     role: str = Field(default="viewer")
+    department_id: str | None = None
     email: str | None = None
     is_active: bool = True
 
@@ -213,9 +281,18 @@ def create_app(
 
         return _checker
 
-    require_admin = require_roles("admin")
-    require_operator = require_roles("admin", "operator")
-    require_viewer = require_roles("admin", "operator", "viewer")
+    require_admin = require_roles("admin", "super_admin")
+    require_operator = require_roles("admin", "super_admin", "department_admin", "operator", "department_operator")
+    require_verifier = require_roles("admin", "super_admin", "department_admin", "operator", "inspection_officer")
+    require_viewer = require_roles(
+        "admin",
+        "super_admin",
+        "department_admin",
+        "operator",
+        "department_operator",
+        "inspection_officer",
+        "viewer",
+    )
 
     def _audit(
         rt: AppRuntime,
@@ -338,6 +415,7 @@ def create_app(
                 username=body.username.strip(),
                 password_hash=hash_password(body.password),
                 role_name=body.role.strip().lower(),
+                department_id=body.department_id,
                 email=body.email,
                 is_active=body.is_active,
             )
@@ -345,6 +423,196 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         _audit(rt, admin, "upsert_user", "user", str(user["username"]), {"role": user["role"]})
         return user
+
+    @app.patch("/api/users/{username}/status")
+    def update_user_status(
+        username: str,
+        body: UserStatusRequest,
+        admin: dict[str, object] = Depends(require_admin),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        updated = rt.user_repo.set_active(username, body.is_active)
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"User {username!r} not found.")
+        _audit(rt, admin, "update_user_status", "user", username, {"is_active": body.is_active})
+        return updated
+
+    @app.patch("/api/users/{username}/role")
+    def update_user_role(
+        username: str,
+        body: UserRoleUpdateRequest,
+        admin: dict[str, object] = Depends(require_admin),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        try:
+            updated = rt.user_repo.update_role(
+                username,
+                body.role.strip().lower(),
+                department_id=body.department_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"User {username!r} not found.")
+        _audit(rt, admin, "update_user_role", "user", username, {"role": body.role})
+        return updated
+
+    @app.post("/api/users/{username}/reset-password")
+    def reset_user_password(
+        username: str,
+        body: UserResetPasswordRequest,
+        admin: dict[str, object] = Depends(require_admin),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        updated = rt.user_repo.reset_password(username, hash_password(body.new_password))
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"User {username!r} not found.")
+        _audit(rt, admin, "reset_user_password", "user", username)
+        return {"reset": True, "username": username}
+
+    # --- Departments & Teams ---
+    @app.get("/api/departments")
+    def list_departments(
+        _user: dict[str, object] = Depends(require_viewer),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> list[dict[str, Any]]:
+        return rt.dept_repo.list_departments()
+
+    @app.post("/api/departments", status_code=status.HTTP_201_CREATED)
+    def create_department(
+        body: DepartmentCreateRequest,
+        admin: dict[str, object] = Depends(require_admin),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        try:
+            dept = rt.dept_repo.create_department(
+                code=body.code,
+                name=body.name,
+                description=body.description,
+                contact_email=body.contact_email,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _audit(rt, admin, "create_department", "department", str(dept["id"]), {"name": dept["name"]})
+        return dept
+
+    @app.get("/api/teams")
+    def list_teams(
+        department_id: str | None = Query(default=None),
+        _user: dict[str, object] = Depends(require_viewer),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> list[dict[str, Any]]:
+        return rt.dept_repo.list_teams(department_id=department_id)
+
+    @app.post("/api/teams", status_code=status.HTTP_201_CREATED)
+    def create_team(
+        body: TeamCreateRequest,
+        admin: dict[str, object] = Depends(require_admin),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        try:
+            team = rt.dept_repo.create_team(
+                department_id=body.department_id,
+                name=body.name,
+                zone=body.zone,
+                lead_name=body.lead_name,
+                contact_email=body.contact_email,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _audit(rt, admin, "create_team", "team", str(team["id"]), {"name": team["name"]})
+        return team
+
+    @app.get("/api/departments/workload")
+    def department_workload(
+        _user: dict[str, object] = Depends(require_viewer),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        depts = rt.dept_repo.list_departments()
+        teams = rt.dept_repo.list_teams()
+        incidents = rt.incident_service.list_incidents()
+        summary = compute_analytics_summary(
+            incidents=incidents,
+            cameras=rt.camera_manager.list_cameras(),
+            jobs=rt.verification_service.list_scheduled_jobs(),
+            verifications=rt.verification_service.list_verifications(),
+            departments=depts,
+            detection_stats=rt.incident_repo.count_detection_stats(),
+        )
+        team_counts: dict[str, dict[str, int]] = {}
+        for t in teams:
+            team_counts[str(t["id"])] = {"active": 0, "resolved": 0, "total": 0}
+        for inc in incidents:
+            tid = inc.get("team_id")
+            if tid and str(tid) in team_counts:
+                team_counts[str(tid)]["total"] += 1
+                if inc.get("status") in ("Resolved", "Verified Resolved"):
+                    team_counts[str(tid)]["resolved"] += 1
+                elif inc.get("status") != "Rejected":
+                    team_counts[str(tid)]["active"] += 1
+        for t in teams:
+            t["workload"] = team_counts.get(str(t["id"]), {"active": 0, "resolved": 0, "total": 0})
+        return {"departments": summary["department_performance"], "teams": teams}
+
+    # --- Analytics & Threshold Settings ---
+    @app.get("/api/analytics/summary")
+    def get_analytics_summary(
+        _user: dict[str, object] = Depends(require_viewer),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        return compute_analytics_summary(
+            incidents=rt.incident_service.list_incidents(),
+            cameras=rt.camera_manager.list_cameras(),
+            jobs=rt.verification_service.list_scheduled_jobs(),
+            verifications=rt.verification_service.list_verifications(),
+            departments=rt.dept_repo.list_departments(),
+            detection_stats=rt.incident_repo.count_detection_stats(),
+        )
+
+    @app.get("/api/settings/thresholds")
+    def get_threshold_settings(
+        _user: dict[str, object] = Depends(require_viewer),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        saved = rt.settings_repo.get("detection_thresholds", {}) or {}
+        return {
+            "confidence_threshold": float(saved.get("confidence_threshold", rt.settings.confidence_threshold)),
+            "iou_threshold": float(saved.get("iou_threshold", rt.settings.iou_threshold)),
+            "incident_cooldown_seconds": float(saved.get("incident_cooldown_seconds", rt.settings.incident_cooldown_seconds)),
+            "severity_rules_note": "2D image pixel-area ratio and object count rules only; no physical dimensions claimed.",
+        }
+
+    @app.put("/api/settings/thresholds")
+    def update_threshold_settings(
+        body: ThresholdSettingsRequest,
+        admin: dict[str, object] = Depends(require_admin),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        cooldown = (
+            body.incident_cooldown_seconds
+            if body.incident_cooldown_seconds is not None
+            else rt.settings.incident_cooldown_seconds
+        )
+        rt.settings.confidence_threshold = float(body.confidence_threshold)
+        rt.settings.iou_threshold = float(body.iou_threshold)
+        rt.settings.incident_cooldown_seconds = float(cooldown)
+        if hasattr(rt.detector, "_conf"):
+            rt.detector._conf = float(body.confidence_threshold)
+        if hasattr(rt.detector, "_iou"):
+            rt.detector._iou = float(body.iou_threshold)
+        payload = {
+            "confidence_threshold": float(body.confidence_threshold),
+            "iou_threshold": float(body.iou_threshold),
+            "incident_cooldown_seconds": float(cooldown),
+        }
+        rt.settings_repo.set(
+            "detection_thresholds",
+            payload,
+            description="Configurable YOLO confidence, IoU, and deduplication cooldown thresholds.",
+            updated_by=str(admin.get("sub") or "admin"),
+        )
+        _audit(rt, admin, "update_thresholds", "settings", "detection_thresholds", payload)
+        return payload
 
     @app.get("/api/audit-logs")
     def list_audit_logs(
@@ -372,17 +640,38 @@ def create_app(
         simulated_cameras = sum(1 for c in cameras if bool(c.get("is_simulated")))
         real_cameras = len(cameras) - simulated_cameras
 
-        resolved_count = sum(1 for i in incidents if i["status"] == IncidentStatus.RESOLVED.value)
-        pending_count = len(incidents) - resolved_count
+        resolved_count = sum(1 for i in incidents if i["status"] in RESOLVED_INCIDENT_STATUSES)
+        rejected_count = sum(1 for i in incidents if i["status"] == IncidentStatus.REJECTED.value)
+        pending_count = len(incidents) - resolved_count - rejected_count
         reopened_count = sum(1 for i in incidents if i["status"] == IncidentStatus.REOPENED.value)
 
         category_counts: dict[str, int] = {}
         status_counts: dict[str, int] = {}
+        pothole_incidents = 0
+        garbage_incidents = 0
         for inc in incidents:
             cat = str(inc["category"])
             st = str(inc["status"])
             category_counts[cat] = category_counts.get(cat, 0) + 1
             status_counts[st] = status_counts.get(st, 0) + 1
+            if cat == "road_damage" or "pothole" in cat.lower():
+                pothole_incidents += 1
+            elif cat in ("garbage_accumulation", "street_litter", "overflowing_dustbin") or "garbage" in cat.lower():
+                garbage_incidents += 1
+
+        det_stats = rt.incident_repo.count_detection_stats()
+        recent_dets = rt.incident_repo.list_detections(limit=10)
+        avg_conf = (
+            round(float(det_stats["avg_confidence"]), 3)
+            if det_stats["total_detections"] > 0
+            else (
+                round(sum(float(i.get("confidence", 0.0)) for i in incidents) / len(incidents), 3)
+                if incidents
+                else 0.0
+            )
+        )
+        det_health = rt.detector.get_health()
+        infer_stats = worker_stats.get("inference", {})
 
         pending_jobs = sum(1 for j in jobs if j["status"] in ("pending", "running"))
         overview_payload = {
@@ -397,10 +686,30 @@ def create_app(
                 "total": len(incidents),
                 "pending": pending_count,
                 "resolved": resolved_count,
+                "rejected": rejected_count,
                 "reopened": reopened_count,
+                "potholes": pothole_incidents,
+                "garbage": garbage_incidents,
                 "by_category": category_counts,
                 "by_status": status_counts,
             },
+            "detections": {
+                "total_count": det_stats["total_detections"],
+                "recent_count": len(recent_dets),
+                "pothole_count": max(pothole_incidents, det_stats["pothole_count"]),
+                "garbage_count": max(garbage_incidents, det_stats["garbage_count"]),
+                "avg_confidence": avg_conf,
+                "processing_fps": float(infer_stats.get("throughput_fps", 0.0) or 0.0),
+                "model_name": det_health.get("model_name"),
+                "model_path": det_health.get("model_path"),
+                "model_ready": det_health.get("ready"),
+                "model_size_mb": det_health.get("model_size_mb"),
+                "load_time_seconds": det_health.get("load_time_seconds"),
+                "device": det_health.get("device"),
+                "class_names": getattr(rt.detector, "class_names", {}),
+                "num_classes": len(getattr(rt.detector, "class_names", {}) or {}),
+            },
+            "recent_detections": recent_dets,
             "verifications": {
                 "pending_jobs": pending_jobs,
                 "total_jobs": len(jobs),
@@ -425,6 +734,17 @@ def create_app(
         mem = psutil.virtual_memory()
         cpu_percent = psutil.cpu_percent(interval=0.0)
         infra = rt.infrastructure_health()
+        try:
+            du = shutil.disk_usage(Path(rt.settings.evidence_dir).resolve())
+            disk_info = {
+                "total_gb": round(du.total / (1024**3), 2),
+                "used_gb": round(du.used / (1024**3), 2),
+                "free_gb": round(du.free / (1024**3), 2),
+                "percent_used": round((du.used / max(1, du.total)) * 100.0, 1),
+            }
+        except Exception:
+            disk_info = {}
+        failed_jobs = sum(1 for j in jobs if j["status"] == "failed")
         return {
             "worker": rt.monitoring_worker.get_stats(),
             "scheduler_running": rt.verification_scheduler.is_running,
@@ -432,6 +752,7 @@ def create_app(
             "memory_percent": mem.percent,
             "memory_used_mb": round(mem.used / (1024 * 1024), 1),
             "memory_total_mb": round(mem.total / (1024 * 1024), 1),
+            "disk": disk_info,
             "hardware": get_hardware_capabilities(),
             "infrastructure": infra,
             "ingestion": infra["ingestion"],
@@ -442,6 +763,7 @@ def create_app(
             "available_profiles": list_scale_profiles(),
             "camera_failures_total": sum(int(c["consecutive_failures"]) for c in cameras),
             "pending_scheduled_jobs": len(pending_jobs),
+            "failed_scheduled_jobs": failed_jobs,
             "detector_ready": rt.detector.is_ready,
             "detector_model": rt.detector.model_name,
             "detector_health": rt.detector.get_health(),
@@ -807,20 +1129,52 @@ def create_app(
             frame_index=1,
         )
 
+        ok_orig, orig_buf = cv2.imencode(".jpg", frame)
+        original_data_url = (
+            "data:image/jpeg;base64," + base64.b64encode(orig_buf.tobytes()).decode("ascii")
+            if ok_orig
+            else None
+        )
+
         t0 = time.perf_counter()
         detections = rt.detector.detect_raw(packet) if rt.detector.is_ready else []
         infer_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
+        pothole_count = sum(
+            1
+            for d in detections
+            if "pothole" in d.label.strip().lower() or d.category == "road_damage"
+        )
+        garbage_count = sum(
+            1
+            for d in detections
+            if "garbage" in d.label.strip().lower()
+            or "litter" in d.label.strip().lower()
+            or d.category in ("garbage_accumulation", "street_litter", "overflowing_dustbin")
+        )
+
         annotated = draw_detections(
             packet.frame,
             detections,
-            camera_id=packet.camera_id,
+            camera_id=f"{packet.camera_id} [SIMULATED]",
             captured_at=now,
+            extra_label=f"Pothole:{pothole_count} Garbage:{garbage_count}",
         )
         preview_dir = Path(rt.settings.uploads_dir) / "image_tests"
         preview_dir.mkdir(parents=True, exist_ok=True)
-        annotated_file = preview_dir / f"{packet.camera_id}_{int(now.timestamp())}.jpg"
+        stamp_tag = f"{int(now.timestamp())}_{uuid.uuid4().hex[:6]}"
+        original_file = preview_dir / f"{packet.camera_id}_{stamp_tag}_orig.jpg"
+        annotated_file = preview_dir / f"{packet.camera_id}_{stamp_tag}_annotated.jpg"
+        cv2.imwrite(str(original_file), packet.frame)
         cv2.imwrite(str(annotated_file), annotated)
+
+        evidence_saved_path = None
+        if detections:
+            ev_dir = Path(rt.settings.evidence_dir) / "image_tests"
+            ev_dir.mkdir(parents=True, exist_ok=True)
+            ev_target = ev_dir / f"{packet.camera_id}_{stamp_tag}_annotated.jpg"
+            cv2.imwrite(str(ev_target), annotated)
+            evidence_saved_path = str(ev_target)
 
         ok_enc, buf = cv2.imencode(".jpg", annotated)
         annotated_data_url = (
@@ -835,7 +1189,7 @@ def create_app(
                 rt.camera_manager.register_camera(
                     camera_id=packet.camera_id,
                     name="Simulated Image Tester",
-                    source=str(annotated_file),
+                    source=str(original_file),
                     source_type=SourceType.SIMULATED,
                     location=location.strip() or "Uploaded Test Image",
                     is_active=False,
@@ -867,19 +1221,27 @@ def create_app(
             "detector_model": rt.detector.model_name,
             "is_cleanliness_specialized": det_health.get("is_cleanliness_specialized", False),
             "device": det_health.get("device", "cpu"),
+            "class_names": getattr(rt.detector, "class_names", {}),
             "inference_ms": infer_ms,
             "detections_count": len(detections),
+            "total_detections": len(detections),
+            "pothole_count": pothole_count,
+            "garbage_count": garbage_count,
             "detections": [
                 {
+                    "class_id": d.metadata.get("model_class_id"),
                     "category": d.category,
                     "label": d.label,
                     "confidence": round(float(d.confidence), 4),
+                    "confidence_pct": round(float(d.confidence) * 100.0, 1),
                     "severity": d.severity,
                     "bbox": list(d.bbox),
                 }
                 for d in detections
             ],
             "created_incidents": created_incidents,
+            "evidence_path": evidence_saved_path or str(annotated_file),
+            "original_image_data_url": original_data_url,
             "annotated_image_path": str(annotated_file),
             "annotated_image_data_url": annotated_data_url,
             "note": (
@@ -889,6 +1251,175 @@ def create_app(
             ),
         }
 
+    @app.post("/api/uploads/video/process")
+    async def process_uploaded_video(
+        file: UploadFile = File(...),
+        camera_id: str = Form(default="SIM_VIDEO_01"),
+        location: str = Form(default="Uploaded Simulated CCTV Video"),
+        sample_every_n_frames: int = Form(default=5),
+        max_frames: int = Form(default=60),
+        create_incidents: bool = Form(default=True),
+        operator: dict[str, object] = Depends(require_operator),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        """Run frame-by-frame YOLO inference on an uploaded video, save annotated output, and create deduplicated incidents."""
+        safe_name = Path(file.filename or "demo.mp4").name
+        ext = Path(safe_name).suffix.lower()
+        if ext not in ALLOWED_VIDEO_EXTENSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported video extension {ext!r}. Allowed: {sorted(ALLOWED_VIDEO_EXTENSIONS)}",
+            )
+        content = await file.read()
+        max_bytes = int(rt.settings.max_upload_mb) * 1024 * 1024
+        if len(content) > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Uploaded video exceeds maximum allowed size of {rt.settings.max_upload_mb} MB.",
+            )
+
+        uploads_dir = Path(rt.settings.uploads_dir)
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        src_video = uploads_dir / safe_name
+        src_video.write_bytes(content)
+
+        if not rt.detector.is_ready:
+            return {
+                "is_simulated": True,
+                "feed_label": "SIMULATED CCTV",
+                "detector_ready": False,
+                "frames_processed": 0,
+                "total_detections": 0,
+                "pothole_detections": 0,
+                "garbage_detections": 0,
+                "unique_event_episodes": 0,
+                "processing_fps": 0.0,
+                "incidents_created": [],
+                "processed_video_url": None,
+                "note": "No trained YOLO weights loaded (YOLO_MODEL_PATH missing); 0 detections returned honestly without fabrication.",
+            }
+
+        stride = max(1, min(60, int(sample_every_n_frames)))
+        frame_cap = max(1, min(300, int(max_frames)))
+        out_dir = uploads_dir / "processed"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stamp = int(datetime.now(timezone.utc).timestamp())
+        out_video_target = out_dir / f"{camera_id.strip()}_{stamp}.mp4"
+        ev_dir = Path(rt.settings.evidence_dir) / camera_id.strip()
+        ev_dir.mkdir(parents=True, exist_ok=True)
+
+        # Stream video through shared video processor cleanly without loading full file into RAM
+        summary = (
+            rt.detector.process_video(
+                src_video,
+                camera_id=camera_id.strip(),
+                output_video_path=out_video_target,
+                evidence_dir=ev_dir,
+                sample_every_n_frames=stride,
+                max_frames=frame_cap,
+                resize_width=rt.settings.camera_frame_width,
+                resize_height=rt.settings.camera_frame_height,
+            )
+            if isinstance(rt.detector, CityScanDetector)
+            else stream_process_video(
+                rt.detector,
+                src_video,
+                camera_id=camera_id.strip(),
+                output_video_path=out_video_target,
+                evidence_dir=ev_dir,
+                sample_every_n_frames=stride,
+                max_frames=frame_cap,
+                resize_width=rt.settings.camera_frame_width,
+                resize_height=rt.settings.camera_frame_height,
+            )
+        )
+        processed_path = Path(summary.output_video_path) if summary.output_video_path else None
+        incidents_created: list[dict[str, Any]] = []
+        if create_incidents and summary.episodes:
+            if rt.camera_manager.get_camera(camera_id.strip()) is None:
+                rt.camera_manager.register_camera(
+                    camera_id=camera_id.strip(),
+                    name=f"Simulated Video ({camera_id.strip()})",
+                    source=str(src_video),
+                    source_type=SourceType.SIMULATED,
+                    location=location.strip(),
+                    is_active=False,
+                )
+            for ep in summary.episodes[:5]:
+                pkt_ev = FramePacket(
+                    camera_id=camera_id.strip(),
+                    frame=ep.frame,
+                    captured_at=ep.captured_at,
+                    source_type=SourceType.SIMULATED,
+                    is_simulated=True,
+                    width=ep.frame.shape[1],
+                    height=ep.frame.shape[0],
+                    frame_index=ep.frame_index,
+                )
+                if ep.detections:
+                    inc_res = rt.incident_service.record_detections(
+                        pkt_ev,
+                        location.strip(),
+                        ep.detections,
+                    )
+                    incidents_created.extend([r.incident for r in inc_res if r.created])
+
+        summary_dict = {
+            "frames_processed": summary.frames_processed,
+            "total_video_frames": summary.total_video_frames,
+            "total_detections": summary.total_detections,
+            "pothole_detections": summary.pothole_detections,
+            "garbage_detections": summary.garbage_detections,
+            "unique_event_episodes": summary.unique_event_episodes,
+            "pothole_episodes": summary.pothole_episodes,
+            "garbage_episodes": summary.garbage_episodes,
+            "processing_fps": summary.processing_fps,
+            "avg_inference_ms": summary.avg_inference_ms,
+            "p95_inference_ms": summary.p95_inference_ms,
+            "peak_rss_mb": summary.peak_rss_mb,
+            "device": summary.device,
+            "evidence_paths": summary.evidence_paths,
+            "incidents_created": incidents_created,
+            "episode_previews": [
+                {
+                    "frame_index": ep.frame_index,
+                    "categories": ep.categories,
+                    "evidence_path": ep.evidence_path,
+                    "detections_count": len(ep.detections),
+                    "max_confidence_pct": round(
+                        max((float(d.confidence) for d in ep.detections), default=0.0) * 100.0,
+                        1,
+                    ),
+                    "labels": sorted({d.label for d in ep.detections}),
+                }
+                for ep in summary.episodes
+                if ep.evidence_path
+            ],
+        }
+
+        _audit(rt, operator, "video_inference_process", "upload_video", camera_id.strip(), {"frames": summary_dict["frames_processed"]})
+        return {
+            "is_simulated": True,
+            "feed_label": "SIMULATED CCTV",
+            "detector_ready": True,
+            "detector_model": rt.detector.model_name,
+            "processed_video_url": f"/api/uploads/processed/{processed_path.name}" if processed_path and processed_path.is_file() else None,
+            **summary_dict,
+        }
+
+    @app.get("/api/uploads/processed/{filename}")
+    def get_processed_video(
+        filename: str,
+        _user: dict[str, object] = Depends(require_viewer),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> Response:
+        safe_name = Path(filename).name
+        target = Path(rt.settings.uploads_dir) / "processed" / safe_name
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="Processed video not found.")
+        media = "video/mp4" if target.suffix.lower() == ".mp4" else "video/x-msvideo"
+        return FileResponse(path=str(target), media_type=media, filename=safe_name)
+
     # --- Incidents & Reports ---
     @app.get("/api/incidents/report/export")
     def export_incidents_report(
@@ -896,6 +1427,10 @@ def create_app(
         camera_id: str | None = Query(default=None),
         status_filter: str | None = Query(default=None, alias="status"),
         category: str | None = Query(default=None),
+        severity: str | None = Query(default=None),
+        department_id: str | None = Query(default=None),
+        team_id: str | None = Query(default=None),
+        q: str | None = Query(default=None),
         start_date: str | None = Query(default=None),
         end_date: str | None = Query(default=None),
         _user: dict[str, object] = Depends(require_viewer),
@@ -905,42 +1440,64 @@ def create_app(
             camera_id=camera_id,
             status=status_filter,
             category=category,
+            severity=severity,
+            department_id=department_id,
+            team_id=team_id,
+            query=q,
             start_date=start_date,
             end_date=end_date,
         )
-        if format.lower() == "json":
-            payload = json.dumps({"generated_at": datetime.now(timezone.utc).isoformat(), "incidents": items}, indent=2)
+        depts = rt.dept_repo.list_departments()
+        dept_names = {str(d["id"]): str(d["name"]) for d in depts}
+        fmt = format.lower().strip()
+        if fmt == "json":
+            payload = json.dumps(
+                {
+                    "generated_at": datetime.now(timezone.utc).isoformat(),
+                    "count": len(items),
+                    "incidents": items,
+                },
+                indent=2,
+            )
             return Response(
                 content=payload,
                 media_type="application/json",
                 headers={"Content-Disposition": 'attachment; filename="cityscan_report.json"'},
             )
+        if fmt == "pdf":
+            summary = compute_analytics_summary(
+                incidents=items,
+                cameras=rt.camera_manager.list_cameras(),
+                jobs=rt.verification_service.list_scheduled_jobs(),
+                verifications=rt.verification_service.list_verifications(),
+                departments=depts,
+                detection_stats=rt.incident_repo.count_detection_stats(),
+            )
+            dept_label = dept_names.get(department_id, "All Departments") if department_id else "All Departments"
+            date_label = f"{start_date or 'Beginning'} to {end_date or 'Present'}"
+            pdf_bytes = generate_pdf_report(
+                title="CityScan AI — Municipal Incident & Verification Report",
+                subtitle=f"Department: {dept_label}  |  Range: {date_label}",
+                summary=summary,
+                incidents=items,
+                dept_names=dept_names,
+            )
+            return Response(
+                content=pdf_bytes,
+                media_type="application/pdf",
+                headers={"Content-Disposition": 'attachment; filename="cityscan_report.pdf"'},
+            )
+        if fmt in ("xlsx", "excel"):
+            xlsx_bytes = generate_xlsx_report(items, dept_names=dept_names)
+            return Response(
+                content=xlsx_bytes,
+                media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                headers={"Content-Disposition": 'attachment; filename="cityscan_report.xlsx"'},
+            )
 
-        output = io.StringIO()
-        fieldnames = [
-            "id",
-            "camera_id",
-            "location",
-            "category",
-            "severity",
-            "confidence",
-            "status",
-            "verification_outcome",
-            "admin_review_status",
-            "is_simulated",
-            "observation_count",
-            "created_at",
-            "verification_due_at",
-            "resolved_at",
-            "evidence_path",
-        ]
-        writer = csv.DictWriter(output, fieldnames=fieldnames)
-        writer.writeheader()
-        for row in items:
-            writer.writerow({k: row.get(k) for k in fieldnames})
-        output.seek(0)
+        csv_text = generate_csv_report(items, dept_names=dept_names)
         return StreamingResponse(
-            iter([output.getvalue()]),
+            iter([csv_text]),
             media_type="text/csv",
             headers={"Content-Disposition": 'attachment; filename="cityscan_report.csv"'},
         )
@@ -950,8 +1507,14 @@ def create_app(
         camera_id: str | None = Query(default=None),
         status_filter: str | None = Query(default=None, alias="status"),
         category: str | None = Query(default=None),
+        severity: str | None = Query(default=None),
+        department_id: str | None = Query(default=None),
+        team_id: str | None = Query(default=None),
+        q: str | None = Query(default=None),
         start_date: str | None = Query(default=None),
         end_date: str | None = Query(default=None),
+        limit: int | None = Query(default=None, ge=1, le=1000),
+        offset: int = Query(default=0, ge=0),
         _user: dict[str, object] = Depends(require_viewer),
         rt: AppRuntime = Depends(get_runtime),
     ) -> list[dict[str, Any]]:
@@ -959,16 +1522,79 @@ def create_app(
             camera_id=camera_id,
             status=status_filter,
             category=category,
+            severity=severity,
+            department_id=department_id,
+            team_id=team_id,
+            query=q,
             start_date=start_date,
             end_date=end_date,
         )
+        if limit is not None:
+            incidents = incidents[offset : offset + limit]
         cams_by_id = {str(c["id"]): c for c in rt.camera_manager.list_cameras()}
+        dept_names = {str(d["id"]): str(d["name"]) for d in rt.dept_repo.list_departments()}
+        team_names = {str(t["id"]): str(t["name"]) for t in rt.dept_repo.list_teams()}
         for inc in incidents:
             cam = cams_by_id.get(str(inc["camera_id"]))
             inc["latitude"] = cam["latitude"] if cam else None
             inc["longitude"] = cam["longitude"] if cam else None
             inc["camera_name"] = cam["name"] if cam else inc["camera_id"]
+            inc["department_name"] = dept_names.get(str(inc.get("department_id") or ""), inc.get("department_id") or "Unassigned")
+            inc["team_name"] = team_names.get(str(inc.get("team_id") or ""), None)
         return incidents
+
+    @app.post("/api/incidents/manual", status_code=status.HTTP_201_CREATED)
+    def create_manual_incident(
+        body: IncidentManualCreateRequest,
+        operator: dict[str, object] = Depends(require_operator),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        if rt.camera_manager.get_camera(body.camera_id) is None:
+            rt.camera_manager.register_camera(
+                camera_id=body.camera_id,
+                name=f"Manual Entry ({body.camera_id})",
+                source=f"manual://{body.camera_id}",
+                source_type=SourceType.SIMULATED,
+                location=body.location,
+                is_active=False,
+            )
+        inc = rt.incident_service.create_manual_incident(
+            camera_id=body.camera_id,
+            location=body.location,
+            category=body.category,
+            severity=body.severity,
+            department_id=body.department_id,
+            detection_class=body.detection_class,
+            admin_notes=body.admin_notes,
+            is_simulated=body.is_simulated,
+        )
+        _audit(rt, operator, "create_manual_incident", "incident", str(inc["id"]), {"category": body.category})
+        return inc
+
+    @app.patch("/api/incidents/{incident_id}")
+    def edit_incident(
+        incident_id: str,
+        body: IncidentEditRequest,
+        operator: dict[str, object] = Depends(require_operator),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        try:
+            updated = rt.incident_service.update_incident(
+                incident_id,
+                severity=body.severity,
+                department_id=body.department_id,
+                team_id=body.team_id,
+                assigned_to=body.assigned_to,
+                location=body.location,
+                admin_notes=body.admin_notes,
+                rejection_reason=body.rejection_reason,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found.")
+        _audit(rt, operator, "edit_incident", "incident", incident_id, body.model_dump(exclude_none=True))
+        return updated
 
     @app.get("/api/incidents/{incident_id}")
     def get_incident_detail(
@@ -980,6 +1606,11 @@ def create_app(
         if inc is None:
             raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found.")
         cam = rt.camera_manager.get_camera(str(inc["camera_id"]))
+        dept_names = {str(d["id"]): str(d["name"]) for d in rt.dept_repo.list_departments()}
+        team_names = {str(t["id"]): str(t["name"]) for t in rt.dept_repo.list_teams()}
+        inc["department_name"] = dept_names.get(str(inc.get("department_id") or ""), inc.get("department_id") or "Unassigned")
+        inc["team_name"] = team_names.get(str(inc.get("team_id") or ""), None)
+        inc["is_manual_upload_source"] = rt.verification_service.is_manual_upload_camera(str(inc["camera_id"]))
         return {
             "incident": inc,
             "camera": cam,
@@ -1021,12 +1652,25 @@ def create_app(
             incident_id=incident_id,
             assigned_to=body.assigned_to,
             notes=body.notes,
+            department_id=body.department_id,
+            team_id=body.team_id,
         )
         if updated is None:
             raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found.")
         if updated.get("assigned_to"):
             rt.notification_service.notify_incident_assigned(updated, str(updated["assigned_to"]))
-        _audit(rt, operator, "assign_incident", "incident", incident_id, {"assigned_to": updated.get("assigned_to")})
+        _audit(
+            rt,
+            operator,
+            "assign_incident",
+            "incident",
+            incident_id,
+            {
+                "assigned_to": updated.get("assigned_to"),
+                "department_id": updated.get("department_id"),
+                "team_id": updated.get("team_id"),
+            },
+        )
         return updated
 
     @app.post("/api/incidents/{incident_id}/confirm-resolution")
@@ -1071,6 +1715,14 @@ def create_app(
         inc = rt.incident_service.get_incident(incident_id)
         if inc is None:
             raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found.")
+        if rt.verification_service.is_manual_upload_camera(str(inc["camera_id"])):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Source {inc['camera_id']!r} is an image-upload/manual entry without a live video stream. "
+                    "Use 'Upload & Run AI Verification' with before/after images instead."
+                ),
+            )
         pending = rt.verification_service.list_scheduled_jobs(status="pending", incident_id=incident_id)
         if pending:
             job_id = str(pending[0]["id"])
@@ -1082,6 +1734,71 @@ def create_app(
             job_id = str(job["id"])
         _audit(rt, operator, "verify_now", "incident", incident_id, {"job_id": job_id})
         return rt.verification_service.execute_job(job_id)
+
+    @app.post("/api/incidents/{incident_id}/verify-upload")
+    async def verify_incident_with_upload(
+        incident_id: str,
+        file: UploadFile = File(...),
+        before_file: UploadFile | None = File(default=None),
+        evidence_source: str = Form(default="admin_upload_demo"),
+        notes: str | None = Form(default=None),
+        actor: dict[str, object] = Depends(require_verifier),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        """Run honest AI 24h verification using an uploaded after image (and optional before image)."""
+        ext = Path(file.filename or "verify.jpg").suffix.lower()
+        if ext not in ALLOWED_IMAGE_EXTENSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported verification image format {ext!r}.",
+            )
+        content = await file.read()
+        max_bytes = int(rt.settings.max_upload_mb) * 1024 * 1024
+        if len(content) > max_bytes:
+            raise HTTPException(status_code=413, detail="Uploaded verification image exceeds size limit.")
+        arr = np.frombuffer(content, dtype=np.uint8)
+        frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if frame is None:
+            raise HTTPException(status_code=400, detail="Unable to decode uploaded verification image.")
+
+        before_frame: np.ndarray | None = None
+        if before_file is not None and (before_file.filename or "").strip():
+            b_ext = Path(before_file.filename).suffix.lower()
+            if b_ext not in ALLOWED_IMAGE_EXTENSIONS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Unsupported before-image format {b_ext!r}.",
+                )
+            b_content = await before_file.read()
+            if len(b_content) > max_bytes:
+                raise HTTPException(status_code=413, detail="Uploaded before-image exceeds size limit.")
+            b_arr = np.frombuffer(b_content, dtype=np.uint8)
+            before_frame = cv2.imdecode(b_arr, cv2.IMREAD_COLOR)
+            if before_frame is None:
+                raise HTTPException(status_code=400, detail="Unable to decode uploaded before-image.")
+
+        result = rt.verification_service.verify_with_uploaded_evidence(
+            incident_id=incident_id,
+            frame=frame,
+            before_frame=before_frame,
+            evidence_source=evidence_source,
+            notes=notes,
+            actor=str(actor.get("sub") or "admin"),
+        )
+        if result is None:
+            raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found.")
+        _audit(
+            rt,
+            actor,
+            "verify_upload",
+            "incident",
+            incident_id,
+            {
+                "evidence_source": evidence_source,
+                "outcome": result["verification"]["outcome"],
+            },
+        )
+        return result
 
     # --- Evidence Image Serving (path-traversal safe, supports local & S3/MinIO) ---
     @app.get("/api/evidence/file")
@@ -1159,8 +1876,29 @@ def create_app(
         rt: AppRuntime = Depends(get_runtime),
     ) -> dict[str, Any]:
         items = rt.notification_service.list_notifications()[:limit]
+        unread = sum(1 for n in items if not bool(n.get("is_read")))
         high_prio = [n for n in items if "HIGH PRIORITY" in str(n.get("subject", "")) or "ALERT" in str(n.get("subject", ""))]
-        return {"count": len(items), "high_priority_count": len(high_prio), "items": items}
+        return {"count": len(items), "unread_count": unread, "high_priority_count": len(high_prio), "items": items}
+
+    @app.patch("/api/notifications/{notification_id}/read")
+    def mark_notification_read(
+        notification_id: str,
+        is_read: bool = Query(default=True),
+        _user: dict[str, object] = Depends(require_viewer),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        updated = rt.notification_service.mark_read(notification_id, is_read=is_read)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Notification not found.")
+        return updated
+
+    @app.post("/api/notifications/mark-all-read")
+    def mark_all_notifications_read(
+        _user: dict[str, object] = Depends(require_viewer),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        count = rt.notification_service.mark_all_read()
+        return {"updated_count": count}
 
     @app.get("/api/reports/digest")
     def get_digest_report(

@@ -69,6 +69,7 @@ class CameraManager:
         self._streams: dict[str, CameraStream] = {}
         self._last_health_flush_mono: dict[str, float] = {}
         self._last_persisted_status: dict[str, str] = {}
+        self._annotated_previews: dict[str, bytes] = {}
 
     def _build_stream(self, spec: CameraSpec) -> CameraStream:
         return CameraStream(
@@ -432,8 +433,19 @@ class CameraManager:
             streams = list(self._streams.values())
         return [stream.get_health() for stream in streams]
 
+    def update_annotated_preview(self, camera_id: str, jpeg_bytes: bytes) -> None:
+        """Cache the latest AI-annotated JPEG preview for live/simulated CCTV monitoring."""
+        if not jpeg_bytes:
+            return
+        with self._lock:
+            self._annotated_previews[camera_id] = jpeg_bytes
+
     def get_preview_jpeg(self, camera_id: str) -> bytes | None:
-        """Return JPEG bytes for a camera's latest frame without stalling on offline reconnects."""
+        """Return latest AI-annotated JPEG if available, else the raw latest camera frame."""
+        with self._lock:
+            annotated = self._annotated_previews.get(camera_id)
+        if annotated is not None:
+            return annotated
         stream = self._get_or_load_stream(camera_id)
         if stream is None:
             return None

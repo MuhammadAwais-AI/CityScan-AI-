@@ -71,12 +71,12 @@ class Settings(BaseSettings):
     scale_profile: str = "custom"
 
     # Computer Vision (YOLO + OpenCV)
-    yolo_model_path: str = "./models/garbage_detector.pt"
+    yolo_model_path: str = "./models/cityscan_detector.pt"
     yolo_model_profile: str = "cleanliness_custom"  # cleanliness_custom | coco_general
     yolo_allow_coco_fallback: bool = False
     yolo_coco_model_name: str = "yolo11n.pt"
     yolo_imgsz: int = Field(default=640, ge=160, le=1920)
-    cv_device: str = "cpu"
+    cv_device: str = "auto"
     confidence_threshold: float = Field(default=0.45, ge=0.0, le=1.0)
     iou_threshold: float = Field(default=0.45, ge=0.0, le=1.0)
     detection_confirmation_frames: int = Field(default=2, ge=1)

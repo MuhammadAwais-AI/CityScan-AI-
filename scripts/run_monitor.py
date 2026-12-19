@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import signal
 import sys
 import threading
@@ -65,6 +66,9 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    custom_weights = PROJECT_ROOT / "models" / "cityscan_detector.pt"
+    if not os.environ.get("YOLO_MODEL_PATH") and custom_weights.is_file():
+        os.environ["YOLO_MODEL_PATH"] = str(custom_weights)
     settings: Settings = get_settings()
     if args.interval is not None:
         settings.camera_sampling_interval_seconds = args.interval

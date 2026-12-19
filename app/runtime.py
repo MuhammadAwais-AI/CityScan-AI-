@@ -16,8 +16,10 @@ from app.cv_engine.ingestion import PopenFactory, get_ingestion_capabilities
 from app.database.repositories import (
     AuditRepository,
     CameraRepository,
+    DepartmentRepository,
     EvidenceRepository,
     IncidentRepository,
+    SystemSettingRepository,
     UserRepository,
 )
 from app.database.session import (
@@ -70,6 +72,9 @@ class AppRuntime:
         self.evidence_repo = EvidenceRepository(self.session_factory)
         self.user_repo = UserRepository(self.session_factory)
         self.audit_repo = AuditRepository(self.session_factory)
+        self.dept_repo = DepartmentRepository(self.session_factory)
+        self.settings_repo = SystemSettingRepository(self.session_factory)
+        self.dept_repo.ensure_defaults()
         self._bootstrap_rbac_users()
 
         # Distributed Queue/Cache & Evidence Object Storage (with local fallbacks)
@@ -88,6 +93,7 @@ class AppRuntime:
             redis_broker=self.redis_broker,
         )
         self.detector: BaseDetector = detector or create_detector(self.settings)
+        self._apply_persisted_thresholds()
         self.notification_service = NotificationService(
             session_factory=self.session_factory,
             settings=self.settings,
@@ -124,6 +130,31 @@ class AppRuntime:
             verification_service=self.verification_service,
             poll_interval_seconds=poll_interval,
         )
+
+    def _apply_persisted_thresholds(self) -> None:
+        """Reload admin-saved YOLO/cooldown thresholds from the database on startup."""
+        try:
+            saved = self.settings_repo.get("detection_thresholds", None)
+            if not isinstance(saved, dict):
+                return
+            if "confidence_threshold" in saved:
+                conf = float(saved["confidence_threshold"])
+                if 0.0 <= conf <= 1.0:
+                    self.settings.confidence_threshold = conf
+                    if hasattr(self.detector, "_conf"):
+                        self.detector._conf = conf
+            if "iou_threshold" in saved:
+                iou = float(saved["iou_threshold"])
+                if 0.0 <= iou <= 1.0:
+                    self.settings.iou_threshold = iou
+                    if hasattr(self.detector, "_iou"):
+                        self.detector._iou = iou
+            if "incident_cooldown_seconds" in saved:
+                cooldown = float(saved["incident_cooldown_seconds"])
+                if cooldown >= 0.0:
+                    self.settings.incident_cooldown_seconds = cooldown
+        except Exception as exc:
+            logger.debug("Could not load persisted detection thresholds: %s", exc)
 
     def _bootstrap_rbac_users(self) -> None:
         """Ensure default roles and primary admin user exist in the database."""

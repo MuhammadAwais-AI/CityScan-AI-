@@ -19,12 +19,17 @@ htmlcov/
 .mypy_cache/
 .ruff_cache/
 
-# Environment variables & local camera configs
+# Environment variables, Streamlit secrets, local camera configs & credentials
 .env
 .env.*
 !.env.example
 !configs/*.env.example
+.streamlit/secrets.toml
 cameras.json
+kaggle.json
+.kaggle/
+*.pem
+*.key
 
 # SQLite databases & journals
 *.db
@@ -33,9 +38,10 @@ cameras.json
 *.sqlite
 *.sqlite3
 
-# Model weights (keep directory placeholder)
+# Model weights: keep the trained CityScan detector (18.26 MB) for Streamlit Cloud; ignore extra checkpoints
 models/*
 !models/.gitkeep
+!models/cityscan_detector.pt
 
 # Runtime media, large video files & evidence (keep directory placeholders)
 data/evidence/*
@@ -56,9 +62,12 @@ data/backups/
 *.mov
 *.mkv
 
-# Logs
+# Logs & temporary files
 logs/
 *.log
+*.tmp
+*.bak
+tmp/
 
 # IDE & OS files
 .vscode/

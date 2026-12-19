@@ -1,29 +1,27 @@
-# --- Computer Vision & AI ---
-# Note: On CPU-only systems (no NVIDIA GPU / CUDA), install CPU PyTorch wheels first:
-#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+# Streamlit Community Cloud + CityScan AI requirements (Linux CPU compatible)
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+# --- Streamlit Web UI ---
+streamlit>=1.50.0
+
+# --- Computer Vision & AI (CPU-safe, headless OpenCV for Linux cloud) ---
+torch
+torchvision
 ultralytics
-opencv-python
+opencv-python-headless
 numpy
 pillow
 
-# --- Backend (FastAPI) & System Metrics ---
-fastapi
-uvicorn[standard]
+# --- Core Config, Runtime & Metrics ---
 pydantic
 pydantic-settings
-python-multipart
 python-dotenv
 psutil
 
-# --- Database & Migrations (PostgreSQL + SQLite fallback) ---
+# --- Database (SQLite local default; PostgreSQL driver optional) ---
 sqlalchemy
-alembic
-psycopg2-binary
 
-# --- Distributed Queue, Cache & Object Storage ---
-redis
-boto3
-
-# --- Testing & HTTP Client ---
-httpx
-pytest
+# --- Existing FastAPI Backend (preserved) ---
+fastapi
+uvicorn[standard]
+python-multipart

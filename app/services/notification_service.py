@@ -555,6 +555,28 @@ class NotificationService:
             session.flush()
             return record.to_dict()
 
+    def mark_read(self, notification_id: str, is_read: bool = True) -> dict[str, Any] | None:
+        """Mark an in-app notification as read or unread."""
+        with session_scope(self._session_factory) as session:
+            record = session.get(Notification, notification_id)
+            if record is None:
+                return None
+            record.is_read = bool(is_read)
+            record.read_at = utc_now() if is_read else None
+            session.flush()
+            return record.to_dict()
+
+    def mark_all_read(self) -> int:
+        """Mark all unread notifications as read; return count updated."""
+        now = utc_now()
+        with session_scope(self._session_factory) as session:
+            rows = session.scalars(select(Notification).where(Notification.is_read.is_(False))).all()
+            for row in rows:
+                row.is_read = True
+                row.read_at = now
+            session.flush()
+            return len(rows)
+
     def _build_email_message(
         self,
         *,

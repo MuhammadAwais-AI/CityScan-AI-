@@ -109,13 +109,20 @@ class Camera(Base):
 
 
 class IncidentStatus(str, Enum):
-    """Lifecycle states for a tracked cleanliness incident."""
+    """Lifecycle states for a tracked cleanliness or road-damage incident."""
 
+    DETECTED = "Detected"
     NEW = "New"
+    UNDER_REVIEW = "Under review"
     REPORTED = "Reported"
+    ASSIGNED = "Assigned"
     IN_PROGRESS = "In Progress"
+    RESOLVED_PENDING_VERIFICATION = "Resolved — Pending Verification"
     RESOLVED = "Resolved"
+    VERIFIED_RESOLVED = "Verified Resolved"
     REOPENED = "Reopened"
+    REJECTED = "Rejected"
+    UNABLE_TO_VERIFY = "Unable to Verify"
 
 
 class VerificationOutcome(str, Enum):
@@ -183,6 +190,11 @@ class Incident(Base):
     )
     admin_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     assigned_to: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
+    department_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    team_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    detection_class: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    affected_area_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_simulated: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
     observation_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
@@ -228,6 +240,11 @@ class Incident(Base):
             "admin_review_status": self.admin_review_status,
             "admin_notes": self.admin_notes,
             "assigned_to": self.assigned_to,
+            "department_id": self.department_id,
+            "team_id": self.team_id,
+            "detection_class": self.detection_class,
+            "affected_area_pct": self.affected_area_pct,
+            "rejection_reason": self.rejection_reason,
             "resolved_at": ensure_utc(self.resolved_at).isoformat() if self.resolved_at else None,
             "is_simulated": self.is_simulated,
             "observation_count": self.observation_count,
@@ -267,6 +284,10 @@ class Verification(Base):
     similarity_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     frames_checked: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    evidence_source: Mapped[str] = mapped_column(String(64), default="camera", nullable=False)
+    original_detection_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    new_detection_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    comparison_result: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     incident: Mapped[Incident] = relationship("Incident", back_populates="verifications")
 
@@ -282,6 +303,10 @@ class Verification(Base):
             "similarity_score": self.similarity_score,
             "frames_checked": self.frames_checked,
             "notes": self.notes,
+            "evidence_source": self.evidence_source,
+            "original_detection_count": self.original_detection_count,
+            "new_detection_count": self.new_detection_count,
+            "comparison_result": self.comparison_result,
         }
 
 
@@ -366,6 +391,8 @@ class Notification(Base):
     attempts: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_simulated: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     incident: Mapped[Incident | None] = relationship("Incident", back_populates="notifications")
 
@@ -383,6 +410,8 @@ class Notification(Base):
             "attempts": self.attempts,
             "last_error": self.last_error,
             "is_simulated": self.is_simulated,
+            "is_read": self.is_read,
+            "read_at": ensure_utc(self.read_at).isoformat() if self.read_at else None,
         }
 
 
@@ -467,6 +496,7 @@ class User(Base):
         index=True,
     )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    department_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -478,6 +508,7 @@ class User(Base):
             "username": self.username,
             "email": self.email,
             "role": self.role.name if self.role else "viewer",
+            "department_id": self.department_id,
             "is_active": self.is_active,
             "created_at": ensure_utc(self.created_at).isoformat(),
             "last_login_at": ensure_utc(self.last_login_at).isoformat() if self.last_login_at else None,
@@ -648,4 +679,96 @@ class AuditLog(Base):
             "details_json": self.details_json,
             "status": self.status,
             "created_at": ensure_utc(self.created_at).isoformat(),
+        }
+
+
+class Department(Base):
+    """Municipal department responsible for urban issue categories."""
+
+    __tablename__ = "departments"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    code: Mapped[str] = mapped_column(String(16), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    contact_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    teams: Mapped[list[Team]] = relationship(
+        "Team",
+        back_populates="department",
+        cascade="all, delete-orphan",
+    )
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "id": self.id,
+            "code": self.code,
+            "name": self.name,
+            "description": self.description,
+            "contact_email": self.contact_email,
+            "is_active": self.is_active,
+            "created_at": ensure_utc(self.created_at).isoformat(),
+        }
+
+
+class Team(Base):
+    """Operational field team belonging to a municipal department."""
+
+    __tablename__ = "teams"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    department_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("departments.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    zone: Mapped[str] = mapped_column(String(64), default="All Zones", nullable=False)
+    lead_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    contact_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    department: Mapped[Department] = relationship("Department", back_populates="teams")
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "id": self.id,
+            "department_id": self.department_id,
+            "department_name": self.department.name if self.department else self.department_id,
+            "name": self.name,
+            "zone": self.zone,
+            "lead_name": self.lead_name,
+            "contact_email": self.contact_email,
+            "is_active": self.is_active,
+            "created_at": ensure_utc(self.created_at).isoformat(),
+        }
+
+
+class SystemSetting(Base):
+    """Non-secret persistent system settings (AI thresholds, severity rules, retention)."""
+
+    __tablename__ = "system_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value_json: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utc_now,
+        onupdate=utc_now,
+        nullable=False,
+    )
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "key": self.key,
+            "value_json": self.value_json,
+            "description": self.description,
+            "updated_by": self.updated_by,
+            "updated_at": ensure_utc(self.updated_at).isoformat(),
         }
