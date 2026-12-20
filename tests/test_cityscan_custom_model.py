@@ -20,7 +20,7 @@ from app.main import create_app
 from app.runtime import AppRuntime
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-REAL_MODEL_PATH = PROJECT_ROOT / "models" / "cityscan_detector.pt"
+REAL_MODEL_PATH = PROJECT_ROOT / "models" / "cityscan_detector_v2.pt"
 SAMPLE_MP4_PATH = PROJECT_ROOT / "data" / "test_videos" / "city_test_1.mp4"
 
 
@@ -51,7 +51,7 @@ class _StubBox:
 
 
 class _StubTwoClassModel:
-    names = {0: "pothole", 1: "garbage"}
+    names = {0: "garbage", 1: "pothole"}
 
     def __init__(self, boxes: list[_StubBox] | None = None, sequence: list[list[_StubBox]] | None = None) -> None:
         self._boxes = boxes or []
@@ -89,11 +89,11 @@ def test_01_real_model_loading(real_detector: CityScanDetector) -> None:
 
 
 def test_02_real_model_class_names(real_detector: CityScanDetector) -> None:
-    assert real_detector.class_names == {0: "pothole", 1: "garbage"}
+    assert real_detector.class_names == {0: "garbage", 1: "pothole"}
 
 
 def test_03_single_pothole_image_pipeline(tmp_path: Path) -> None:
-    stub = _StubTwoClassModel(boxes=[_StubBox(0, 0.87, [80, 100, 260, 240])])
+    stub = _StubTwoClassModel(boxes=[_StubBox(1, 0.87, [80, 100, 260, 240])])
     det = CityScanDetector(model_path=REAL_MODEL_PATH, model_loader=lambda _p: stub)
     img = np.full((360, 480, 3), 110, dtype=np.uint8)
     result = det.detect_image(img, camera_id="POTHOLE_TEST")
@@ -109,7 +109,7 @@ def test_03_single_pothole_image_pipeline(tmp_path: Path) -> None:
 
 
 def test_04_single_garbage_image_pipeline(tmp_path: Path) -> None:
-    stub = _StubTwoClassModel(boxes=[_StubBox(1, 0.79, [120, 140, 320, 310])])
+    stub = _StubTwoClassModel(boxes=[_StubBox(0, 0.79, [120, 140, 320, 310])])
     det = CityScanDetector(model_path=REAL_MODEL_PATH, model_loader=lambda _p: stub)
     img = np.full((360, 480, 3), 110, dtype=np.uint8)
     result = det.detect_image(img, camera_id="GARBAGE_TEST")
@@ -234,9 +234,9 @@ def test_10_11_12_13_video_api_episodes_issues_evidence_dedup_and_dashboard(tmp_
     # Sequence of 5 sampled frames: persistent pothole across frames 1-3 (1 episode),
     # garbage appearing in frames 2-3 (1 episode) -> expect NO double inference!
     seq = [
-        [_StubBox(0, 0.88, [50, 50, 180, 170])],
-        [_StubBox(0, 0.86, [52, 52, 182, 172]), _StubBox(1, 0.81, [240, 100, 380, 260])],
-        [_StubBox(0, 0.84, [55, 50, 185, 170]), _StubBox(1, 0.82, [242, 102, 382, 262])],
+        [_StubBox(1, 0.88, [50, 50, 180, 170])],
+        [_StubBox(1, 0.86, [52, 52, 182, 172]), _StubBox(0, 0.81, [240, 100, 380, 260])],
+        [_StubBox(1, 0.84, [55, 50, 185, 170]), _StubBox(0, 0.82, [242, 102, 382, 262])],
         [],
         [],
     ]
@@ -328,9 +328,9 @@ def test_10_11_12_13_video_api_episodes_issues_evidence_dedup_and_dashboard(tmp_
             assert ov["detections"]["pothole_count"] == 1
             assert ov["detections"]["garbage_count"] == 1
             assert ov["detections"]["model_ready"] is True
-            assert ov["detections"]["class_names"] == {"0": "pothole", "1": "garbage"}
+            assert ov["detections"]["class_names"] == {"0": "garbage", "1": "pothole"}
             assert ov["detections"]["num_classes"] == 2
             assert len(ov["recent_detections"]) == 2
-            assert ov["recent_detections"][0]["model_name"].startswith("yolo:cityscan_detector.pt")
+            assert ov["recent_detections"][0]["model_name"].startswith("yolo:cityscan_detector_v2.pt")
     finally:
         rt.shutdown()

@@ -23,7 +23,7 @@ def main() -> int:
     parser.add_argument("--demo-mode", action="store_true", help="Enable demo verification interval.")
     args = parser.parse_args()
 
-    custom_weights = PROJECT_ROOT / "models" / "cityscan_detector.pt"
+    custom_weights = PROJECT_ROOT / "models" / "cityscan_detector_v2.pt"
     if not os.environ.get("YOLO_MODEL_PATH") and custom_weights.is_file():
         os.environ["YOLO_MODEL_PATH"] = str(custom_weights)
 

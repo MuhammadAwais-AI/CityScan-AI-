@@ -67,14 +67,14 @@ class VideoProcessingSummary:
 class CityScanDetector(YOLODetector):
     """Reusable single-load YOLO engine specialized for CityScan AI urban detection.
 
-    Loads custom YOLO weights (default `models/cityscan_detector.pt`) once per instance
+    Loads custom YOLO weights (default `models/cityscan_detector_v2.pt`) once per instance
     and reuses the loaded checkpoint across images, prerecorded videos, and CCTV feeds.
     Never silently substitutes a generic COCO model or fabricates detections.
     """
 
     def __init__(
         self,
-        model_path: str | Path = "./models/cityscan_detector.pt",
+        model_path: str | Path = "./models/cityscan_detector_v2.pt",
         *,
         device: str = "auto",
         confidence_threshold: float = 0.25,

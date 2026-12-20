@@ -1137,7 +1137,14 @@ def create_app(
         )
 
         t0 = time.perf_counter()
-        detections = rt.detector.detect_raw(packet) if rt.detector.is_ready else []
+        try:
+            detections = rt.detector.detect_raw(packet) if rt.detector.is_ready else []
+        except Exception as exc:
+            logger.exception("Image inference failed for camera_id=%s", packet.camera_id)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"YOLO inference error: {exc}",
+            ) from exc
         infer_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
         pothole_count = sum(
@@ -1309,30 +1316,37 @@ def create_app(
         ev_dir.mkdir(parents=True, exist_ok=True)
 
         # Stream video through shared video processor cleanly without loading full file into RAM
-        summary = (
-            rt.detector.process_video(
-                src_video,
-                camera_id=camera_id.strip(),
-                output_video_path=out_video_target,
-                evidence_dir=ev_dir,
-                sample_every_n_frames=stride,
-                max_frames=frame_cap,
-                resize_width=rt.settings.camera_frame_width,
-                resize_height=rt.settings.camera_frame_height,
+        try:
+            summary = (
+                rt.detector.process_video(
+                    src_video,
+                    camera_id=camera_id.strip(),
+                    output_video_path=out_video_target,
+                    evidence_dir=ev_dir,
+                    sample_every_n_frames=stride,
+                    max_frames=frame_cap,
+                    resize_width=rt.settings.camera_frame_width,
+                    resize_height=rt.settings.camera_frame_height,
+                )
+                if isinstance(rt.detector, CityScanDetector)
+                else stream_process_video(
+                    rt.detector,
+                    src_video,
+                    camera_id=camera_id.strip(),
+                    output_video_path=out_video_target,
+                    evidence_dir=ev_dir,
+                    sample_every_n_frames=stride,
+                    max_frames=frame_cap,
+                    resize_width=rt.settings.camera_frame_width,
+                    resize_height=rt.settings.camera_frame_height,
+                )
             )
-            if isinstance(rt.detector, CityScanDetector)
-            else stream_process_video(
-                rt.detector,
-                src_video,
-                camera_id=camera_id.strip(),
-                output_video_path=out_video_target,
-                evidence_dir=ev_dir,
-                sample_every_n_frames=stride,
-                max_frames=frame_cap,
-                resize_width=rt.settings.camera_frame_width,
-                resize_height=rt.settings.camera_frame_height,
-            )
-        )
+        except Exception as exc:
+            logger.exception("Video inference failed for camera_id=%s", camera_id.strip())
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Video inference error: {exc}",
+            ) from exc
         processed_path = Path(summary.output_video_path) if summary.output_video_path else None
         incidents_created: list[dict[str, Any]] = []
         if create_incidents and summary.episodes:

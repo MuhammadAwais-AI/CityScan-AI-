@@ -2,7 +2,7 @@
 
 Autonomous 24/7 smart-city cleanliness & urban-issue monitoring, evidence capture, authority alerting, and 24-hour resolution verification platform.
 
-> **Honesty & Readiness Note:** CityScan AI includes both a **Streamlit Community Cloud** interface (`streamlit_app.py`) and the full **FastAPI + Web Command Center** backend (`app/main.py`). The custom-trained YOLO model at `models/cityscan_detector.pt` (`18.26 MB`, classes `{0: 'pothole', 1: 'garbage'}`) is included in this repository and loaded directly without retraining or duplicating weights. When `YOLO_MODEL_PATH` is missing, CityScan AI falls back to `UnconfiguredModelDetector` without fabricating fake detections. **No physical CCTV cameras are attached** — uploaded images, prerecorded videos, and uploaded before/after 24-hour verification checks are explicitly labeled `SIMULATED`, `SIMULATED CCTV`, or `ADMIN UPLOADED — DEMO MODE`.
+> **Honesty & Readiness Note:** CityScan AI includes both a **Streamlit Community Cloud** interface (`streamlit_app.py`) and the full **FastAPI + Web Command Center** backend (`app/main.py`). The custom-trained YOLO model at `models/cityscan_detector_v2.pt` (`25.36 MB`, classes `{0: 'garbage', 1: 'pothole'}`) is included in this repository and loaded directly without retraining or duplicating weights. It supports **2** trained classes (`garbage` and `pothole`) only — `poor-sanitation` is **not** present in these weights and is not fabricated. When `YOLO_MODEL_PATH` is missing, CityScan AI falls back to `UnconfiguredModelDetector` without fabricating fake detections. **No physical CCTV cameras are attached** — uploaded images, prerecorded videos, and uploaded before/after 24-hour verification checks are explicitly labeled `SIMULATED`, `SIMULATED CCTV`, or `ADMIN UPLOADED — DEMO MODE`.
 
 ## Problem Statement
 
@@ -97,7 +97,7 @@ CityScan AI/
 ├── .streamlit/
 │   └── config.toml                # Streamlit dark theme and server config
 ├── models/
-│   └── cityscan_detector.pt       # Trained custom YOLO model (18.26 MB, classes: pothole, garbage)
+│   └── cityscan_detector_v2.pt    # Trained custom YOLO model (25.36 MB, classes: garbage, pothole)
 ├── streamlit_app.py               # Streamlit Community Cloud entry point
 ├── packages.txt                   # Linux system libraries for OpenCV on Streamlit Cloud
 ├── configs/                       # Separate environment profiles (dev, demo, prod)
@@ -182,7 +182,7 @@ CityScan AI integrates **Ultralytics YOLO** (`app/cv_engine/detector.py`) with c
 | `smoke`, `visible_smoke` | `visible_smoke` | `high` |
 | `dust`, `dust_cloud`, `visible_dust`, `visible_dust_cloud` | `visible_dust_cloud` | `medium` |
 
-1. CityScan AI ships with the trained custom YOLO model at `./models/cityscan_detector.pt` (`18.26 MB`, classes: `pothole`, `garbage`).
+1. CityScan AI ships with the trained custom YOLO model at `./models/cityscan_detector_v2.pt` (`25.36 MB`, classes: `garbage`, `pothole`).
 2. To use different weights, place your `.pt` file under `./models/` and set `YOLO_MODEL_PATH` in `.env`.
 3. Optionally customize `YOLO_CLASS_MAPPING_JSON` and `YOLO_CATEGORY_THRESHOLDS_JSON` in `.env`.
 4. **Without a weights file**, the system continues streaming and monitoring safely with `detector_ready=false` and produces zero fake detections.
@@ -321,7 +321,7 @@ See [DEPLOYMENT.md](DEPLOYMENT.md) and `configs/prod.env.example`:
 
 ```bash
 cp configs/prod.env.example .env
-# Edit .env secrets (models/cityscan_detector.pt is already included; set YOLO_MODEL_PATH to override)
+# Edit .env secrets (models/cityscan_detector_v2.pt is already included; set YOLO_MODEL_PATH to override)
 docker compose up -d --build
 ```
 
@@ -357,19 +357,19 @@ Test modules:
 
 ## Roadmap
 
-- Expand and benchmark custom YOLO11/YOLOv8 weights beyond the included `models/cityscan_detector.pt` (`pothole`, `garbage`) to cover additional urban cleanliness classes.
+- Expand and benchmark custom YOLO11/YOLOv8 weights beyond the included `models/cityscan_detector_v2.pt` (`garbage`, `pothole`) to cover additional urban cleanliness classes (such as `poor-sanitation`).
 - Hardware benchmark with 25–100 live RTSP CCTV feeds through MediaMTX + NVIDIA TensorRT/CUDA GPU worker nodes.
 - Geographic ward heatmaps and webhook / Slack / WhatsApp authority alert channels.
 
 ---
 
-## Custom Model Integration (`models/cityscan_detector.pt`)
+## Custom Model Integration (`models/cityscan_detector_v2.pt`)
 
 CityScan AI integrates a reusable `CityScanDetector` (`app/detection/cityscan_detector.py`) loaded once per worker/runtime and reused across image uploads, prerecorded video processing, and simulated CCTV feeds:
 
-- **Default Weights Path:** `./models/cityscan_detector.pt` (configurable via `YOLO_MODEL_PATH`, 18.26 MB — included directly in Git, below GitHub's 100 MB limit so Git LFS is not required)
+- **Default Weights Path:** `./models/cityscan_detector_v2.pt` (configurable via `YOLO_MODEL_PATH`, 25.36 MB — included directly in Git, below GitHub's 100 MB limit so Git LFS is not required)
 - **Device Selection:** `CV_DEVICE=auto` (uses CUDA GPU when available, automatic CPU fallback)
-- **Verified Checkpoint Classes:** `{0: 'pothole', 1: 'garbage'}` (`yolo11s.pt`, 2 classes, 18.26 MB, `imgsz=640`, trained 30 epochs)
+- **Verified Checkpoint Classes:** `{0: 'garbage', 1: 'pothole'}` (`yolo11n.pt`, 2 classes, 25.36 MB, `imgsz=640`, trained from `/content/CityScan_Training/data.yaml`; `epoch=1`, 2 epochs logged in checkpoint — mAP50 `0.58275`, mAP50-95 `0.2713`, precision `0.64491`, recall `0.54627`; `poor-sanitation` is **not** in this checkpoint)
 - **Image Detection:** `POST /api/uploads/image` — JPG/JPEG/PNG/BMP/WEBP upload, returns original & annotated previews, total/pothole/garbage counts, confidence %, bounding boxes, and saved evidence path.
 - **Video Processing:** `POST /api/uploads/video/process` — streaming frame-by-frame processing on MP4/AVI/MOV/MKV/WEBM, writes annotated video (`GET /api/uploads/processed/{filename}`), tracks FPS, latency (avg/P95), peak RSS memory, and creates deduplicated incidents from clean original episode frames without double inference.
 - **Simulated CCTV Previews:** `MonitoringWorker` overlays bounding boxes, class names, confidence %, UTC timestamp, detection count, and `[SIMULATED CCTV]` stamp on `/api/cameras/{camera_id}/preview`.
@@ -389,9 +389,9 @@ CityScan AI integrates a reusable `CityScanDetector` (`app/detection/cityscan_de
 .\.venv\Scripts\streamlit.exe run streamlit_app.py
 ```
 
-### Measured CPU Performance (`models/cityscan_detector.pt`, `imgsz=640`, CPU)
+### Measured CPU Performance (`models/cityscan_detector_v2.pt`, `imgsz=640`, CPU)
 
 - **PyTorch / Ultralytics:** PyTorch `2.12.0+cpu` (CUDA unavailable), Ultralytics `8.4.239`
-- **Model Load Time:** `0.3247 s` (RSS delta: `207.4 MB` → `262.6 MB`)
-- **Image Inference (warm, 640×480):** `134.65 ms` avg (`124.07–153.50 ms`), CPU `97.3%`
-- **Video Processing (`data/test_videos/city_test_1.mp4`, 18 sampled frames):** `7.02 FPS`, avg `137.81 ms`, P95 `159.11 ms`, peak RSS `411.9 MB`
+- **Model Load Time:** `0.3171–0.3565 s` (RSS: `245.5 MB` → `291.1 MB`)
+- **Image Inference (warm, 640×480):** `62.18–73.33 ms` avg (`56.79–102.86 ms`; detected `1` pothole + `2` garbage on `SIM_IMAGE_TEST_1797665340.jpg`, `0` on blank image)
+- **Video Processing (`data/test_videos/city_test_1.mp4`, 8 sampled frames, stride=5):** `15.06–15.53 FPS`, avg `57.59–58.20 ms`, P95 `58.39–59.14 ms`, peak RSS `388.2 MB`

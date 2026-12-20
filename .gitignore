@@ -38,10 +38,10 @@ kaggle.json
 *.sqlite
 *.sqlite3
 
-# Model weights: keep the trained CityScan detector (18.26 MB) for Streamlit Cloud; ignore extra checkpoints
+# Model weights: keep the active trained CityScan detector for deployment; ignore extra checkpoints
 models/*
 !models/.gitkeep
-!models/cityscan_detector.pt
+!models/cityscan_detector_v2.pt
 
 # Runtime media, large video files & evidence (keep directory placeholders)
 data/evidence/*

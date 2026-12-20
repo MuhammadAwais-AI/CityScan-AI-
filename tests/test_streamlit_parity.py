@@ -37,7 +37,7 @@ from app.services.report_service import (
 
 def _make_runtime(tmp_path: Path, *, use_real_model: bool = False) -> AppRuntime:
     model_path = (
-        Path(__file__).resolve().parent.parent / "models" / "cityscan_detector.pt"
+        Path(__file__).resolve().parent.parent / "models" / "cityscan_detector_v2.pt"
         if use_real_model
         else tmp_path / "missing.pt"
     )
@@ -312,14 +312,14 @@ def test_incidents_verification_stats_and_exports(tmp_path: Path) -> None:
 
 
 def test_real_yolo_model_loads_without_fabricating(tmp_path: Path) -> None:
-    model_file = Path(__file__).resolve().parent.parent / "models" / "cityscan_detector.pt"
+    model_file = Path(__file__).resolve().parent.parent / "models" / "cityscan_detector_v2.pt"
     if not model_file.is_file():
-        pytest.skip("cityscan_detector.pt not present")
+        pytest.skip("cityscan_detector_v2.pt not present")
     rt = _make_runtime(tmp_path, use_real_model=True)
     try:
         assert rt.detector.is_ready
         classes = getattr(rt.detector, "class_names", {})
-        assert set(classes.values()) == {"pothole", "garbage"}
+        assert classes == {0: "garbage", 1: "pothole"}
         blank = np.zeros((480, 640, 3), dtype=np.uint8)
         pkt = FramePacket(
             camera_id="SIM_BLANK",

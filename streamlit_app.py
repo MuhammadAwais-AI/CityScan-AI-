@@ -1,6 +1,6 @@
 """Streamlit entry point for CityScan AI with full FastAPI feature parity.
 
-Reuses the existing trained YOLO model (models/cityscan_detector.pt), SQLite/PostgreSQL
+Reuses the existing trained YOLO model (models/cityscan_detector_v2.pt), SQLite/PostgreSQL
 database, AppRuntime, CameraManager, IncidentService, VerificationService,
 NotificationService, auth_service, and report_service without duplicating backend
 business logic or modifying the FastAPI API server.
@@ -23,7 +23,7 @@ import psutil
 import streamlit as st
 
 BASE_DIR = Path(__file__).resolve().parent
-MODEL_PATH = BASE_DIR / "models" / "cityscan_detector.pt"
+MODEL_PATH = BASE_DIR / "models" / "cityscan_detector_v2.pt"
 DATA_DIR = BASE_DIR / "data"
 DB_PATH = DATA_DIR / "cityscan.db"
 EVIDENCE_DIR = DATA_DIR / "evidence"
@@ -351,7 +351,7 @@ def _render_login_gate(rt: AppRuntime) -> None:
             det_health = rt.detector.get_health()
             if det_health.get("ready"):
                 classes = ", ".join((getattr(rt.detector, "class_names", {}) or {}).values())
-                st.success(f"YOLO Model Loaded · Classes: `{classes or 'pothole, garbage'}`")
+                st.success(f"YOLO Model Loaded · Classes: `{classes or 'None loaded'}`")
             else:
                 st.warning("YOLO model weights unavailable — 0 detections will be returned honestly.")
 
@@ -386,7 +386,7 @@ def _render_login_gate(rt: AppRuntime) -> None:
 
     st.divider()
     st.info(
-        "**Honesty Note:** CityScan AI runs your real trained `models/cityscan_detector.pt` model. "
+        "**Honesty Note:** CityScan AI runs your real trained `models/cityscan_detector_v2.pt` model. "
         "Without physical RTSP/webcam feeds attached, all uploaded images, videos, and before/after "
         "verification checks are explicitly marked `SIMULATED` or `ADMIN UPLOADED — DEMO MODE`."
     )
@@ -420,7 +420,7 @@ def _render_sidebar(rt: AppRuntime, user_payload: dict[str, object]) -> None:
     class_names = getattr(rt.detector, "class_names", {}) or {}
     st.sidebar.markdown(
         f"""
-        **Model:** `models/cityscan_detector.pt`  
+        **Model:** `models/cityscan_detector_v2.pt`  
         **Device:** `{det_health.get('device', 'cpu')}`  
         **Size:** `{det_health.get('model_size_mb') or 'N/A'} MB`  
         **Classes:** `{', '.join(class_names.values()) if class_names else 'None loaded'}`  
@@ -436,7 +436,7 @@ def _render_sidebar(rt: AppRuntime, user_payload: dict[str, object]) -> None:
         "**HONEST FEED STATUS**\n\n"
         "Actual RTSP/webcam feeds and uploaded/simulated inputs are strictly separated. "
         "No fake live camera activity is displayed. All detections come directly from "
-        "`models/cityscan_detector.pt`."
+        "`models/cityscan_detector_v2.pt`."
     )
     st.sidebar.caption(
         "Persistence note: Streamlit Community Cloud uses ephemeral local disk unless "
@@ -683,6 +683,9 @@ def _run_camera_capture_detect(
         t0 = cv2.getTickCount()
         detections = rt.detector.detect_raw(packet) if rt.detector.is_ready else []
         infer_ms = round((cv2.getTickCount() - t0) / max(1.0, cv2.getTickFrequency()) * 1000.0, 1)
+    except Exception as exc:
+        st.error(f"YOLO inference error on `{cam_id}`: {exc}")
+        return
     finally:
         if conf_override is not None and prev_conf is not None:
             rt.detector._conf = prev_conf
@@ -746,7 +749,7 @@ def _render_live_monitoring_tab(rt: AppRuntime, user_payload: dict[str, object])
 
     if not rt.detector.is_ready:
         st.error(
-            "YOLO weights not loaded at `models/cityscan_detector.pt`. "
+            "YOLO weights not loaded at `models/cityscan_detector_v2.pt`. "
             "CityScan AI returns 0 detections honestly instead of fabricating results."
         )
 
@@ -919,6 +922,10 @@ def _render_live_monitoring_tab(rt: AppRuntime, user_payload: dict[str, object])
                                 (cv2.getTickCount() - t0) / max(1.0, cv2.getTickFrequency()) * 1000.0,
                                 1,
                             )
+                        except Exception as exc:
+                            st.error(f"YOLO image inference error: {exc}")
+                            detections = []
+                            infer_ms = 0.0
                         finally:
                             if prev_conf is not None:
                                 rt.detector._conf = prev_conf
@@ -1099,6 +1106,7 @@ def _render_live_monitoring_tab(rt: AppRuntime, user_payload: dict[str, object])
                         prev_conf = getattr(rt.detector, "_conf", None)
                         if prev_conf is not None:
                             rt.detector._conf = vid_conf
+                        summary = None
                         try:
                             with st.spinner("Running YOLO inference on sampled video frames..."):
                                 summary = (
@@ -1125,9 +1133,14 @@ def _render_live_monitoring_tab(rt: AppRuntime, user_payload: dict[str, object])
                                         resize_height=rt.settings.camera_frame_height,
                                     )
                                 )
+                        except Exception as exc:
+                            st.error(f"YOLO video inference error: {exc}")
                         finally:
                             if prev_conf is not None:
                                 rt.detector._conf = prev_conf
+
+                        if summary is None:
+                            return
 
                         v1, v2, v3, v4 = st.columns(4)
                         v1.metric("Frames Processed", summary.frames_processed)

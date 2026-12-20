@@ -71,7 +71,7 @@ class Settings(BaseSettings):
     scale_profile: str = "custom"
 
     # Computer Vision (YOLO + OpenCV)
-    yolo_model_path: str = "./models/cityscan_detector.pt"
+    yolo_model_path: str = "./models/cityscan_detector_v2.pt"
     yolo_model_profile: str = "cleanliness_custom"  # cleanliness_custom | coco_general
     yolo_allow_coco_fallback: bool = False
     yolo_coco_model_name: str = "yolo11n.pt"

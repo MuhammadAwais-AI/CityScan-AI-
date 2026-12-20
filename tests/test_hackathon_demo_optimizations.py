@@ -19,7 +19,7 @@ from app.runtime import AppRuntime
 from app.services.verification_service import compare_evidence_frames, is_non_streamable_source
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-REAL_MODEL_PATH = PROJECT_ROOT / "models" / "cityscan_detector.pt"
+REAL_MODEL_PATH = PROJECT_ROOT / "models" / "cityscan_detector_v2.pt"
 
 
 def _settings(tmp_path: Path, **overrides) -> Settings:
