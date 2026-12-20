@@ -198,7 +198,10 @@ async function loadAllActive(opts = {}) {
     const overview = await api("/api/overview");
     renderHeaderStatus(overview);
     if (state.activeTab === "overview") await renderOverview(overview);
-    else if (state.activeTab === "live") await renderLiveMonitoring();
+    else if (state.activeTab === "live") {
+      await renderLiveMonitoring();
+      if (!opts.background) loadDemoSamples();
+    }
     else if (state.activeTab === "incidents") await renderIncidents();
     else if (state.activeTab === "map") await renderMap();
     else if (state.activeTab === "verifications") await renderVerifications();
@@ -1548,62 +1551,18 @@ document.addEventListener("DOMContentLoaded", () => {
       submitBtn.disabled = true;
       submitBtn.textContent = "Detecting...";
     }
-    outEl.innerHTML = `<p class="muted">Running frame preprocessing and YOLO model inference...</p>`;
+    outEl.innerHTML = `<p class="muted">Running frame preprocessing and live YOLO inference (<code>models/cityscan_detector_v2.pt</code>)...</p>`;
     try {
       const res = await api("/api/uploads/image", { method: "POST", body: fd });
-      const detRows = (res.detections || []).length
-        ? `<table><thead><tr><th>Class</th><th>Category</th><th>Confidence</th><th>Severity</th><th>BBox</th></tr></thead><tbody>
-            ${res.detections
-              .map(
-                (d) =>
-                  `<tr><td><strong>${esc(d.label)}</strong></td><td>${esc(d.category)}</td><td>${d.confidence_pct !== undefined ? d.confidence_pct + "%" : (Number(d.confidence) * 100).toFixed(1) + "%"}</td><td>${severityPill(d.severity)}</td><td><code>[${esc(d.bbox.join(", "))}]</code></td></tr>`
-              )
-              .join("")}
-          </tbody></table>`
-        : `<p class="muted">${esc(res.note || "0 detections on this image (honest YOLO result).")}</p>`;
-      const createdLinks = (res.created_incidents || []).length
-        ? `<div class="filter-row">${res.created_incidents
-            .map(
-              (inc) =>
-                `<button type="button" class="btn btn-success btn-sm" onclick="openIncidentModal('${esc(inc.id)}')">Inspect ${esc(inc.id)} (${esc(inc.severity.toUpperCase())})</button>`
-            )
-            .join("")}</div>`
-        : "";
-      outEl.innerHTML = `
-        <div class="compare-grid">
-          <div>
-            <h4>Original Input</h4>
-            ${
-              res.original_image_data_url
-                ? `<img src="${res.original_image_data_url}" alt="Original Test Frame" />`
-                : `<p class="muted">Original unavailable.</p>`
-            }
-          </div>
-          <div>
-            <h4>Annotated Detection Output</h4>
-            ${
-              res.annotated_image_data_url
-                ? `<img src="${res.annotated_image_data_url}" alt="Annotated Test Frame" />`
-                : `<p class="muted">Preview unavailable.</p>`
-            }
-          </div>
-        </div>
-        <div class="stack">
-          <div class="row-between">
-            <div><span class="pill pill-sim">${esc(res.feed_label)}</span> ${statusPill(res.detector_ready ? "connected" : "simulated")}</div>
-            <span class="muted">${res.width}x${res.height} · ${res.inference_ms} ms (${esc(res.device)})</span>
-          </div>
-          <div class="muted">Model: <strong>${esc(res.detector_model)}</strong> · Total: <strong>${res.detections_count}</strong> · Potholes: <strong>${res.pothole_count ?? 0}</strong> · Garbage: <strong>${res.garbage_count ?? 0}</strong> · Incidents created: <strong>${(res.created_incidents || []).length}</strong></div>
-          ${createdLinks}
-          ${detRows}
-        </div>`;
+      renderImageDetectionResult(res, outEl);
+      if ((res.created_incidents || []).length) loadAllActive({ background: true });
     } catch (err) {
       outEl.innerHTML = `<div class="alert-banner">${esc(err.message)}</div>`;
       showToast(err.message, true);
     } finally {
       if (submitBtn) {
         submitBtn.disabled = false;
-        submitBtn.textContent = "Run Image Test";
+        submitBtn.textContent = "Upload Image & Detect";
       }
     }
   });
@@ -1624,46 +1583,10 @@ document.addEventListener("DOMContentLoaded", () => {
       submitBtn.disabled = true;
       submitBtn.textContent = "Processing Video...";
     }
-    outEl.innerHTML = `<p class="muted">Processing video frames through YOLO detector (please wait)...</p>`;
+    outEl.innerHTML = `<p class="muted">Processing video frames through live YOLO detector (please wait)...</p>`;
     try {
       const res = await api("/api/uploads/video/process", { method: "POST", body: fd });
-      const vidUrl = res.processed_video_url
-        ? `${res.processed_video_url}?token=${encodeURIComponent(state.token)}`
-        : "";
-      const createdLinks = (res.incidents_created || []).length
-        ? `<div class="filter-row">${res.incidents_created
-            .map(
-              (inc) =>
-                `<button type="button" class="btn btn-success btn-sm" onclick="openIncidentModal('${esc(inc.id)}')">Inspect ${esc(inc.id)} (${esc(inc.severity.toUpperCase())})</button>`
-            )
-            .join("")}</div>`
-        : "";
-      const stripHtml = (res.episode_previews || []).length
-        ? `<div class="video-strip">${res.episode_previews
-            .map(
-              (ep) => `<figure>
-                <img src="${evidenceUrl(ep.evidence_path)}" alt="Frame ${ep.frame_index}" />
-                <figcaption>Frame #${ep.frame_index} · ${esc((ep.labels || []).join(", "))} (${ep.max_confidence_pct}%)</figcaption>
-              </figure>`
-            )
-            .join("")}</div>`
-        : `<p class="muted">No defect episodes detected in sampled frames.</p>`;
-      outEl.innerHTML = `
-        <div class="stack">
-          <div class="row-between">
-            <div><span class="pill pill-sim">${esc(res.feed_label || "SIMULATED CCTV")}</span> ${statusPill(res.detector_ready ? "connected" : "simulated")}</div>
-            <span class="muted">Processed ${res.frames_processed} frame(s) @ <strong>${res.processing_fps} FPS</strong> · Avg: ${res.avg_inference_ms ?? 0} ms · P95: ${res.p95_inference_ms ?? 0} ms · Peak RAM: ${res.peak_rss_mb ?? 0} MB</span>
-          </div>
-          <div class="muted">Total detections: <strong>${res.total_detections}</strong> · Potholes: <strong>${res.pothole_detections}</strong> · Garbage: <strong>${res.garbage_detections}</strong> · Unique episodes: <strong>${res.unique_event_episodes}</strong> (Pothole: ${res.pothole_episodes ?? 0}, Garbage: ${res.garbage_episodes ?? 0}) · Incidents created: <strong>${(res.incidents_created || []).length}</strong></div>
-          ${res.note ? `<p class="muted">${esc(res.note)}</p>` : ""}
-          ${createdLinks}
-          ${stripHtml}
-          ${
-            vidUrl
-              ? `<div><a class="btn btn-secondary btn-sm" href="${vidUrl}" target="_blank">Download Annotated Video</a></div>`
-              : ""
-          }
-        </div>`;
+      renderVideoDetectionResult(res, outEl);
       loadAllActive({ background: true });
     } catch (err) {
       outEl.innerHTML = `<div class="alert-banner">${esc(err.message)}</div>`;
@@ -1671,7 +1594,7 @@ document.addEventListener("DOMContentLoaded", () => {
     } finally {
       if (submitBtn) {
         submitBtn.disabled = false;
-        submitBtn.textContent = "Process Video";
+        submitBtn.textContent = "Upload Video & Detect";
       }
     }
   });
@@ -1707,3 +1630,334 @@ document.addEventListener("DOMContentLoaded", () => {
     showLogin();
   }
 });
+
+// ---- Hackathon Demo Upload & Sample Gallery Helpers ----
+
+function jumpToDemoSection(sectionId) {
+  switchTab("live");
+  setTimeout(() => {
+    const el = document.getElementById(sectionId);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, 120);
+}
+
+function renderCreatedIncidentsHtml(incidents) {
+  if (!incidents || !incidents.length) return "";
+  return `
+    <div class="stack" style="gap:0.45rem;">
+      <strong style="font-size:0.9rem;">Created Incidents (${incidents.length})</strong>
+      <div class="created-incident-grid">
+        ${incidents
+          .map((inc) => {
+            const imgPath = inc.annotated_evidence_path || inc.evidence_path || "";
+            const thumb = imgPath ? `<img src="${evidenceUrl(imgPath)}" alt="${esc(inc.id)}" />` : "";
+            const confPct =
+              inc.confidence !== undefined && inc.confidence !== null
+                ? (Number(inc.confidence) * 100).toFixed(1)
+                : null;
+            const resStatus = inc.resolution_status || inc.status || "New";
+            return `
+              <div class="created-incident-card">
+                ${thumb || `<div class="sample-video-thumb">No Img</div>`}
+                <div class="stack" style="gap:0.25rem;">
+                  <div style="font-size:0.78rem; font-weight:700; word-break:break-all;">${esc(inc.id)}</div>
+                  <div class="summary-chip-row">
+                    ${severityPill(inc.severity)}
+                    ${statusPill(resStatus)}
+                  </div>
+                  <div class="muted" style="font-size:0.78rem;">Category: <strong>${esc(inc.category || "unknown")}</strong></div>
+                  ${
+                    confPct !== null
+                      ? `<div class="muted" style="font-size:0.78rem;">Confidence: <strong>${confPct}%</strong></div>`
+                      : ""
+                  }
+                  <div>
+                    <button type="button" class="btn btn-success btn-sm" onclick="openIncidentModal('${esc(inc.id)}')">Inspect Incident</button>
+                  </div>
+                </div>
+              </div>`;
+          })
+          .join("")}
+      </div>
+    </div>`;
+}
+
+function renderImageDetectionResult(res, outEl) {
+  const dets = res.detections || [];
+  const detRows = dets.length
+    ? `<table><thead><tr><th>Class</th><th>Category</th><th>Confidence</th><th>Severity</th><th>BBox [x1,y1,x2,y2]</th></tr></thead><tbody>
+        ${dets
+          .map((d) => {
+            const pct =
+              d.confidence_pct !== undefined
+                ? Number(d.confidence_pct)
+                : Number(d.confidence) * 100;
+            const clsBadge =
+              String(d.label).toLowerCase().includes("pothole") ? "pill-warning" : "pill-info";
+            return `<tr>
+              <td><span class="pill ${clsBadge}">${esc(d.label)}</span></td>
+              <td>${esc(d.category)}</td>
+              <td>
+                <div class="conf-bar-wrap">
+                  <div class="conf-bar"><div class="conf-bar-fill" style="width:${Math.min(100, Math.max(0, pct)).toFixed(1)}%"></div></div>
+                  <strong>${pct.toFixed(1)}%</strong>
+                </div>
+              </td>
+              <td>${severityPill(d.severity)}</td>
+              <td><code>[${esc(d.bbox.join(", "))}]</code></td>
+            </tr>`;
+          })
+          .join("")}
+      </tbody></table>`
+    : `<p class="muted">${esc(res.note || "0 detections on this image (honest YOLO result — nothing fabricated).")}</p>`;
+
+  const createdIncidents = res.created_incidents || [];
+  const createBtnHtml =
+    res.analysis_id && dets.length && !createdIncidents.length
+      ? `<div class="filter-row">
+           <button type="button" id="btn-create-img-inc" class="btn btn-success" onclick="createIncidentFromImage('${esc(res.analysis_id)}')">Create Incident with Unique ID</button>
+           <span class="muted">Creates a tracked database incident with saved original &amp; annotated evidence.</span>
+         </div>`
+      : "";
+
+  const suppressedNote =
+    (res.suppressed_duplicates || 0) > 0
+      ? `<p class="muted">${res.suppressed_duplicates} duplicate alert(s) suppressed within cooldown window.</p>`
+      : "";
+
+  outEl.innerHTML = `
+    <div class="compare-grid">
+      <div>
+        <h4>Original Input (DEMO)</h4>
+        ${
+          res.original_image_data_url
+            ? `<img src="${res.original_image_data_url}" alt="Original Test Frame" />`
+            : `<p class="muted">Original unavailable.</p>`
+        }
+      </div>
+      <div>
+        <h4>Annotated Detection Output (Boxes, Labels &amp; Confidence)</h4>
+        ${
+          res.annotated_image_data_url
+            ? `<img src="${res.annotated_image_data_url}" alt="Annotated Test Frame" />`
+            : `<p class="muted">Preview unavailable.</p>`
+        }
+      </div>
+    </div>
+    <div class="stack">
+      <div class="row-between">
+        <div class="summary-chip-row">
+          <span class="pill pill-sim">${esc(res.feed_label || "SIMULATED")}</span>
+          ${statusPill(res.detector_ready ? "connected" : "simulated")}
+          <span class="pill pill-info">Garbage: ${res.garbage_count ?? 0}</span>
+          <span class="pill pill-warning">Pothole: ${res.pothole_count ?? 0}</span>
+        </div>
+        <span class="muted">${res.width}x${res.height} · ${res.inference_ms} ms (${esc(res.device)})</span>
+      </div>
+      <div class="muted">Model: <strong>${esc(res.detector_model)}</strong> · Total detections: <strong>${res.detections_count}</strong> · Source: <strong>${esc(res.filename || "uploaded image")}</strong></div>
+      ${createBtnHtml}
+      <div id="image-created-incidents-slot">${renderCreatedIncidentsHtml(createdIncidents)}${suppressedNote}</div>
+      ${detRows}
+    </div>`;
+}
+
+async function createIncidentFromImage(analysisId) {
+  const btn = document.getElementById("btn-create-img-inc");
+  const slot = document.getElementById("image-created-incidents-slot");
+  const loc = document.getElementById("test-image-loc")?.value.trim() || "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Creating Incident...";
+  }
+  try {
+    const fd = new FormData();
+    fd.append("analysis_id", analysisId);
+    if (loc) fd.append("location", loc);
+    const res = await api("/api/uploads/image/create-incident", { method: "POST", body: fd });
+    const created = res.created_incidents || [];
+    const sup = res.suppressed_duplicates || 0;
+    if (slot) {
+      slot.innerHTML =
+        renderCreatedIncidentsHtml(created) +
+        (sup > 0
+          ? `<p class="muted">${sup} duplicate detection(s) suppressed within cooldown window (observation count incremented on existing incident).</p>`
+          : "");
+    }
+    if (btn) btn.remove();
+    showToast(
+      created.length
+        ? `Created ${created.length} incident(s) from image detection.`
+        : "Duplicate incident suppressed within cooldown window."
+    );
+    loadAllActive({ background: true });
+  } catch (err) {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Create Incident with Unique ID";
+    }
+    showToast(err.message, true);
+  }
+}
+
+function renderVideoDetectionResult(res, outEl) {
+  const vidUrl = res.processed_video_url
+    ? `${res.processed_video_url}?token=${encodeURIComponent(state.token)}`
+    : "";
+  const createdIncidents = res.incidents_created || [];
+  const createBtnHtml =
+    res.analysis_id && (res.unique_event_episodes || 0) > 0 && !createdIncidents.length
+      ? `<div class="filter-row">
+           <button type="button" id="btn-create-vid-inc" class="btn btn-success" onclick="createIncidentFromVideo('${esc(res.analysis_id)}')">Create Incident(s) from Video Episodes</button>
+           <span class="muted">Creates deduplicated incident records with unique IDs from the detected video frames.</span>
+         </div>`
+      : "";
+  const stripHtml = (res.episode_previews || []).length
+    ? `<div class="video-strip">${res.episode_previews
+        .map(
+          (ep) => `<figure>
+            <img src="${evidenceUrl(ep.evidence_path)}" alt="Frame ${ep.frame_index}" />
+            <figcaption>Frame #${ep.frame_index} · ${esc((ep.labels || []).join(", "))} (${ep.max_confidence_pct}%)</figcaption>
+          </figure>`
+        )
+        .join("")}</div>`
+    : `<p class="muted">No defect episodes detected in sampled frames (honest YOLO result).</p>`;
+
+  outEl.innerHTML = `
+    <div class="stack">
+      <div class="row-between">
+        <div class="summary-chip-row">
+          <span class="pill pill-sim">${esc(res.feed_label || "SIMULATED CCTV")}</span>
+          ${statusPill(res.detector_ready ? "connected" : "simulated")}
+          <span class="pill pill-info">Garbage: ${res.garbage_detections ?? 0}</span>
+          <span class="pill pill-warning">Pothole: ${res.pothole_detections ?? 0}</span>
+        </div>
+        <span class="muted">Processed ${res.frames_processed} frame(s) @ <strong>${res.processing_fps} FPS</strong> · Avg: ${res.avg_inference_ms ?? 0} ms · P95: ${res.p95_inference_ms ?? 0} ms · Peak RAM: ${res.peak_rss_mb ?? 0} MB</span>
+      </div>
+      <div class="muted">Model: <strong>${esc(res.detector_model)}</strong> · Total detections: <strong>${res.total_detections}</strong> · Unique episodes: <strong>${res.unique_event_episodes}</strong> (Garbage: ${res.garbage_episodes ?? 0}, Pothole: ${res.pothole_episodes ?? 0})</div>
+      ${res.note ? `<p class="muted">${esc(res.note)}</p>` : ""}
+      ${createBtnHtml}
+      <div id="video-created-incidents-slot">${renderCreatedIncidentsHtml(createdIncidents)}</div>
+      ${stripHtml}
+      ${
+        vidUrl
+          ? `<div><a class="btn btn-secondary btn-sm" href="${vidUrl}" target="_blank">Download Annotated Video</a></div>`
+          : ""
+      }
+    </div>`;
+}
+
+async function createIncidentFromVideo(analysisId) {
+  const btn = document.getElementById("btn-create-vid-inc");
+  const slot = document.getElementById("video-created-incidents-slot");
+  const loc = document.getElementById("proc-video-loc")?.value.trim() || "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Creating Incidents...";
+  }
+  try {
+    const fd = new FormData();
+    fd.append("analysis_id", analysisId);
+    if (loc) fd.append("location", loc);
+    const res = await api("/api/uploads/video/create-incident", { method: "POST", body: fd });
+    const created = res.incidents_created || [];
+    const sup = res.suppressed_duplicates || 0;
+    if (slot) {
+      slot.innerHTML =
+        renderCreatedIncidentsHtml(created) +
+        (sup > 0
+          ? `<p class="muted">${sup} duplicate episode(s) suppressed within cooldown window.</p>`
+          : "");
+    }
+    if (btn) btn.remove();
+    showToast(
+      created.length
+        ? `Created ${created.length} incident(s) from video detections.`
+        : "Duplicate video incidents suppressed within cooldown window."
+    );
+    loadAllActive({ background: true });
+  } catch (err) {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Create Incident(s) from Video Episodes";
+    }
+    showToast(err.message, true);
+  }
+}
+
+async function loadDemoSamples() {
+  const grid = document.getElementById("demo-samples-grid");
+  if (!grid || !state.token) return;
+  try {
+    const data = await api("/api/demo/samples");
+    const samples = data.samples || [];
+    if (!samples.length) {
+      grid.innerHTML = `<p class="muted">No local sample images or videos found on disk yet. Upload any JPG/PNG or MP4/AVI above to run live YOLO inference.</p>`;
+      return;
+    }
+    grid.innerHTML = samples
+      .map((s) => {
+        const fileUrl = `${s.url}&token=${encodeURIComponent(state.token)}`;
+        const media =
+          s.kind === "image"
+            ? `<img src="${fileUrl}" alt="${esc(s.label)}" loading="lazy" />`
+            : `<div class="sample-video-thumb">🎬 VIDEO CLIP<br /><span class="muted">${esc(s.filename)}</span></div>`;
+        const btnClass = s.kind === "image" ? "btn-primary" : "btn-secondary";
+        const kindPill =
+          s.kind === "image"
+            ? `<span class="pill pill-info">IMAGE</span>`
+            : `<span class="pill pill-sim">VIDEO</span>`;
+        return `
+          <div class="sample-card">
+            <div class="sample-card-media">${media}</div>
+            <div class="sample-card-body">
+              <div class="stack" style="gap:0.25rem;">
+                <div class="summary-chip-row">${kindPill}<span class="muted" style="font-size:0.75rem;">${s.size_kb} KB</span></div>
+                <div class="sample-card-title">${esc(s.filename)}</div>
+              </div>
+              <button type="button" class="btn ${btnClass} btn-sm full-width" onclick="runDemoSample('${esc(s.id)}', '${esc(s.kind)}', '${esc(s.filename)}')">Run Live YOLO</button>
+            </div>
+          </div>`;
+      })
+      .join("");
+  } catch (err) {
+    grid.innerHTML = `<p class="muted">Unable to load sample gallery: ${esc(err.message)}</p>`;
+  }
+}
+
+async function runDemoSample(sampleId, kind, filename) {
+  const isImage = kind === "image";
+  const targetSection = isImage ? "upload-image-section" : "upload-video-section";
+  const outEl = document.getElementById(isImage ? "image-test-result" : "video-process-result");
+  const sectionEl = document.getElementById(targetSection);
+  if (sectionEl) sectionEl.scrollIntoView({ behavior: "smooth", block: "start" });
+  if (outEl) {
+    outEl.innerHTML = `<p class="muted">Loading sample <strong>${esc(filename)}</strong> and running live YOLO inference...</p>`;
+  }
+  try {
+    const fileResp = await fetch(
+      `/api/demo/samples/file?sample_id=${encodeURIComponent(sampleId)}&token=${encodeURIComponent(state.token)}`
+    );
+    if (!fileResp.ok) throw new Error(`Failed to fetch sample (${fileResp.status})`);
+    const blob = await fileResp.blob();
+    const fd = new FormData();
+    fd.append("file", new File([blob], filename, { type: blob.type || (isImage ? "image/jpeg" : "video/mp4") }));
+    if (isImage) {
+      fd.append("camera_id", "SIM_IMAGE_SAMPLE");
+      fd.append("location", `Demo Sample: ${filename}`);
+      fd.append("create_incident", "false");
+      const res = await api("/api/uploads/image", { method: "POST", body: fd });
+      renderImageDetectionResult(res, outEl);
+    } else {
+      fd.append("camera_id", "SIM_VIDEO_SAMPLE");
+      fd.append("location", `Demo Video Sample: ${filename}`);
+      fd.append("sample_every_n_frames", "5");
+      fd.append("create_incidents", "false");
+      const res = await api("/api/uploads/video/process", { method: "POST", body: fd });
+      renderVideoDetectionResult(res, outEl);
+    }
+    showToast(`Completed live YOLO detection on ${filename}.`);
+  } catch (err) {
+    if (outEl) outEl.innerHTML = `<div class="alert-banner">${esc(err.message)}</div>`;
+    showToast(err.message, true);
+  }
+}

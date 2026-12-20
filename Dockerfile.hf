@@ -1,0 +1,77 @@
+# Hugging Face Spaces (Docker SDK) Dockerfile for CityScan AI
+# Free tier: 2 vCPU, 16 GB RAM, port 7860, non-root user UID 1000
+FROM python:3.13-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    HOME=/home/user \
+    PATH=/home/user/.local/bin:$PATH \
+    CV_DEVICE=cpu \
+    OMP_NUM_THREADS=2 \
+    MKL_NUM_THREADS=2 \
+    OPENBLAS_NUM_THREADS=2 \
+    NUMEXPR_NUM_THREADS=2 \
+    ULTRALYTICS_AUTOINSTALL=false \
+    YOLO_VERBOSE=false \
+    YOLO_MODEL_PATH=/app/models/cityscan_detector_v2.pt \
+    YOLO_MODEL_PROFILE=cleanliness_custom \
+    YOLO_ALLOW_COCO_FALLBACK=false \
+    YOLO_CONFIG_DIR=/tmp/cityscan/ultralytics \
+    MPLCONFIGDIR=/tmp/cityscan/matplotlib \
+    CITYSCAN_RUNTIME_HOME=/tmp/cityscan \
+    REDIS_ENABLED=false \
+    STORAGE_BACKEND=local \
+    AUTO_START_MONITORING=false \
+    INFERENCE_WORKERS=1 \
+    INFERENCE_BATCH_SIZE=2 \
+    FRAME_QUEUE_MAX_SIZE=32 \
+    MONITORING_MAX_WORKERS=2 \
+    DEMO_MODE=true \
+    APP_MODE=streamlit \
+    HOST=0.0.0.0 \
+    PORT=7860 \
+    API_PORT=8000
+
+WORKDIR /app
+
+# Create non-root user required by Hugging Face Spaces
+RUN useradd -m -u 1000 user
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    libglib2.0-0 \
+    libgl1 \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+RUN pip install --upgrade pip && \
+    pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu && \
+    pip install -r requirements.txt && \
+    pip uninstall -y opencv-python || true && \
+    pip install --no-cache-dir --force-reinstall --no-deps opencv-python-headless
+
+COPY --chown=user:user app ./app
+COPY --chown=user:user frontend ./frontend
+COPY --chown=user:user scripts ./scripts
+COPY --chown=user:user models/cityscan_detector_v2.pt ./models/cityscan_detector_v2.pt
+COPY --chown=user:user models/.gitkeep ./models/.gitkeep
+COPY --chown=user:user streamlit_app.py .
+COPY --chown=user:user .streamlit ./.streamlit
+COPY --chown=user:user alembic ./alembic
+COPY --chown=user:user alembic.ini .
+COPY --chown=user:user .env.example .
+COPY --chown=user:user cameras.example.json .
+
+RUN mkdir -p /app/data/evidence /app/data/uploads /app/models /tmp/cityscan/ultralytics /tmp/cityscan/matplotlib && \
+    chown -R user:user /app /tmp/cityscan
+
+USER user
+
+EXPOSE 7860
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:7860/_stcore/health || curl -fsS http://127.0.0.1:7860/api/health || exit 1
+
+CMD ["python", "scripts/start_deployment.py"]

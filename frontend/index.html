@@ -81,6 +81,20 @@
 
       <!-- TAB: OVERVIEW -->
       <section id="tab-overview" class="tab-panel active">
+        <div class="card demo-launch-card">
+          <div class="stack" style="gap:0.35rem;">
+            <div class="summary-chip-row">
+              <strong style="font-size:1.02rem;">Hackathon Demo Input Sources</strong>
+              <span class="pill pill-sim">NO PHYSICAL CCTV · DEMO MODE</span>
+            </div>
+            <p class="muted">Upload a street photo or recorded CCTV clip to run live YOLO inference using <code>models/cityscan_detector_v2.pt</code>. Supported classes: <strong>garbage</strong> &amp; <strong>pothole</strong> (2 trained classes).</p>
+          </div>
+          <div class="demo-launch-actions">
+            <button type="button" class="btn btn-primary" onclick="jumpToDemoSection('upload-image-section')">Upload Image</button>
+            <button type="button" class="btn btn-secondary" onclick="jumpToDemoSection('upload-video-section')">Upload Video</button>
+            <button type="button" class="btn btn-ghost" onclick="jumpToDemoSection('sample-gallery-section')">Sample Gallery</button>
+          </div>
+        </div>
         <div class="kpi-grid" id="overview-kpis"></div>
         <div class="two-col">
           <div class="card">
@@ -135,34 +149,58 @@
           </div>
           <div id="live-camera-grid" class="camera-grid"></div>
         </div>
-        <div class="card">
+        <div id="upload-image-section" class="card demo-section-card">
           <div class="card-head">
-            <h3>Camera-Free Image Inference Tester <span class="pill pill-sim">SIMULATED</span></h3>
-            <span class="muted">Test frame resizing, YOLO detection, and annotated bounding-box output without a physical camera</span>
+            <div>
+              <h3>Upload Image <span class="pill pill-sim">DEMO INPUT · SIMULATED</span></h3>
+              <p class="muted">No physical CCTV attached — upload a street image for live YOLO detection (<code>models/cityscan_detector_v2.pt</code>), then optionally create a tracked incident with a unique ID.</p>
+            </div>
+            <div class="class-badge-row">
+              <span class="pill pill-info">Class 0: garbage</span>
+              <span class="pill pill-warning">Class 1: pothole</span>
+            </div>
           </div>
           <form id="image-test-form" class="filter-row">
             <input type="file" id="test-image-file" accept=".jpg,.jpeg,.png,.bmp,.webp" required />
             <input type="text" id="test-image-cam" value="SIM_IMAGE_TEST" placeholder="Simulated Camera ID" />
             <input type="text" id="test-image-loc" value="Uploaded Test Frame" placeholder="Location" />
-            <label class="checkbox-row"><input type="checkbox" id="test-image-incident" /><span>Create incident if detected</span></label>
-            <button type="submit" class="btn btn-primary">Run Image Test</button>
+            <label class="checkbox-row"><input type="checkbox" id="test-image-incident" /><span>Auto-create incident</span></label>
+            <button type="submit" class="btn btn-primary">Upload Image &amp; Detect</button>
           </form>
           <div id="image-test-result" class="stack" style="margin-top:0.85rem;"></div>
         </div>
-        <div class="card">
+        <div id="upload-video-section" class="card demo-section-video">
           <div class="card-head">
-            <h3>Video Detection Processor <span class="pill pill-sim">SIMULATED CCTV</span></h3>
-            <span class="muted">Run YOLO inference frame-by-frame on an MP4/AVI video, save annotated footage, and create deduplicated incidents</span>
+            <div>
+              <h3>Upload Video (Recorded CCTV Footage) <span class="pill pill-sim">DEMO INPUT · SIMULATED CCTV</span></h3>
+              <p class="muted">Upload MP4/AVI/MOV/MKV/WEBM recorded footage for frame-by-frame YOLO inference, annotated video export, and deduplicated incident creation.</p>
+            </div>
+            <div class="class-badge-row">
+              <span class="pill pill-info">Class 0: garbage</span>
+              <span class="pill pill-warning">Class 1: pothole</span>
+            </div>
           </div>
           <form id="video-process-form" class="filter-row">
             <input type="file" id="proc-video-file" accept=".mp4,.avi,.mov,.mkv,.webm" required />
             <input type="text" id="proc-video-cam" value="SIM_VIDEO_01" placeholder="Camera ID" />
             <input type="text" id="proc-video-loc" value="Uploaded Street Clip" placeholder="Location" />
             <input type="number" id="proc-video-stride" value="5" min="1" max="60" title="Sample every N frames" style="width:95px;" />
-            <label class="checkbox-row"><input type="checkbox" id="proc-video-incident" checked /><span>Record incidents</span></label>
-            <button type="submit" class="btn btn-secondary">Process Video</button>
+            <label class="checkbox-row"><input type="checkbox" id="proc-video-incident" /><span>Auto-create incidents</span></label>
+            <button type="submit" class="btn btn-secondary">Upload Video &amp; Detect</button>
           </form>
           <div id="video-process-result" class="stack" style="margin-top:0.85rem;"></div>
+        </div>
+        <div id="sample-gallery-section" class="card">
+          <div class="card-head">
+            <div>
+              <h3>Sample Demo Gallery <span class="pill pill-muted">LIVE INFERENCE</span></h3>
+              <p class="muted">Real files available on disk — clicking Run executes live YOLO inference via the FastAPI endpoints (never pre-baked or fabricated results).</p>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="loadDemoSamples()">Refresh Samples</button>
+          </div>
+          <div id="demo-samples-grid" class="sample-gallery-grid">
+            <p class="muted">Sign in to load available demo images and video clips.</p>
+          </div>
         </div>
       </section>
 

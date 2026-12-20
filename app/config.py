@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     cors_allowed_origins: str = (
         "http://127.0.0.1:8000,http://localhost:8000,http://127.0.0.1:8501,http://localhost:8501"
     )
+    allow_iframe_embedding: bool = False
 
     # Admin Authentication (change ADMIN_PASSWORD and AUTH_SECRET_KEY in production)
     admin_username: str = "admin"

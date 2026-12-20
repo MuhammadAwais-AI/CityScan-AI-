@@ -12,6 +12,10 @@ data/evidence/*
 data/uploads/*
 !data/uploads/.gitkeep
 models/*.pt
+!models/cityscan_detector_v2.pt
 models/*.onnx
 logs/
 *.log
+tests/
+docs/
+datasets/

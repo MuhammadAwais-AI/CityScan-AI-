@@ -8,12 +8,14 @@ import io
 import json
 import logging
 import shutil
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import cv2
 import numpy as np
@@ -219,6 +221,80 @@ def create_app(
     )
 
     rate_limiter = RateLimiter()
+    analysis_lock = threading.Lock()
+    image_analysis_cache: dict[str, dict[str, Any]] = {}
+    video_analysis_cache: dict[str, dict[str, Any]] = {}
+    _ANALYSIS_TTL_SECONDS = 1800.0
+    _MAX_ANALYSIS_CACHE = 40
+
+    def _prune_analysis_cache(cache: dict[str, dict[str, Any]]) -> None:
+        now_ts = time.monotonic()
+        expired = [k for k, v in cache.items() if now_ts - v.get("mono_ts", 0.0) > _ANALYSIS_TTL_SECONDS]
+        for k in expired:
+            cache.pop(k, None)
+        while len(cache) > _MAX_ANALYSIS_CACHE:
+            oldest_key = min(cache, key=lambda k: cache[k].get("mono_ts", 0.0))
+            cache.pop(oldest_key, None)
+
+    def _collect_demo_samples(rt: AppRuntime) -> list[dict[str, Any]]:
+        """Return strictly verified on-disk demo images and videos (never fabricated)."""
+        samples: list[dict[str, Any]] = []
+        img_dirs = [Path(rt.settings.uploads_dir) / "image_tests"]
+        vid_dirs = [Path("data/test_videos"), Path(rt.settings.uploads_dir)]
+        seen_paths: set[Path] = set()
+
+        for d in img_dirs:
+            if not d.is_dir():
+                continue
+            for p in sorted(d.iterdir()):
+                if not p.is_file() or p.suffix.lower() not in ALLOWED_IMAGE_EXTENSIONS:
+                    continue
+                low = p.name.lower()
+                if "_orig." in low or "_annotated." in low or low.startswith("api_img_"):
+                    continue
+                resolved = p.resolve()
+                if resolved in seen_paths:
+                    continue
+                seen_paths.add(resolved)
+                samples.append(
+                    {
+                        "id": f"img:{p.name}",
+                        "kind": "image",
+                        "filename": p.name,
+                        "label": p.stem.replace("_", " "),
+                        "size_kb": round(p.stat().st_size / 1024.0, 1),
+                        "path": resolved,
+                    }
+                )
+                if sum(1 for s in samples if s["kind"] == "image") >= 6:
+                    break
+
+        for d in vid_dirs:
+            if not d.is_dir():
+                continue
+            for p in sorted(d.iterdir()):
+                if not p.is_file() or p.suffix.lower() not in ALLOWED_VIDEO_EXTENSIONS:
+                    continue
+                if p.name.lower().startswith("processed_"):
+                    continue
+                resolved = p.resolve()
+                if resolved in seen_paths:
+                    continue
+                seen_paths.add(resolved)
+                samples.append(
+                    {
+                        "id": f"vid:{p.name}",
+                        "kind": "video",
+                        "filename": p.name,
+                        "label": p.stem.replace("_", " "),
+                        "size_kb": round(p.stat().st_size / 1024.0, 1),
+                        "path": resolved,
+                    }
+                )
+                if sum(1 for s in samples if s["kind"] == "video") >= 6:
+                    break
+
+        return samples
 
     @app.middleware("http")
     async def rate_limit_and_security_headers(request, call_next):
@@ -237,7 +313,8 @@ def create_app(
                 )
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
+        if not cfg.allow_iframe_embedding:
+            response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "same-origin")
         return response
 
@@ -1191,6 +1268,8 @@ def create_app(
         )
 
         created_incidents: list[dict[str, Any]] = []
+        suppressed_count = 0
+        loc_label = location.strip() or "Uploaded Test Image"
         if create_incident and detections:
             if rt.camera_manager.get_camera(packet.camera_id) is None:
                 rt.camera_manager.register_camera(
@@ -1198,15 +1277,29 @@ def create_app(
                     name="Simulated Image Tester",
                     source=str(original_file),
                     source_type=SourceType.SIMULATED,
-                    location=location.strip() or "Uploaded Test Image",
+                    location=loc_label,
                     is_active=False,
                 )
             inc_results = rt.incident_service.record_detections(
                 packet,
-                location.strip() or "Uploaded Test Image",
+                loc_label,
                 detections,
             )
             created_incidents = [r.incident for r in inc_results if r.created]
+            suppressed_count = sum(1 for r in inc_results if not r.created)
+
+        analysis_id = f"img-{uuid.uuid4().hex[:12]}"
+        if detections:
+            with analysis_lock:
+                _prune_analysis_cache(image_analysis_cache)
+                image_analysis_cache[analysis_id] = {
+                    "mono_ts": time.monotonic(),
+                    "packet": packet,
+                    "detections": list(detections),
+                    "original_file": str(original_file),
+                    "location": loc_label,
+                    "camera_id": packet.camera_id,
+                }
 
         det_health = rt.detector.get_health()
         _audit(
@@ -1218,10 +1311,12 @@ def create_app(
             {"detections": len(detections), "detector_ready": rt.detector.is_ready},
         )
         return {
+            "analysis_id": analysis_id if detections else None,
             "is_simulated": True,
             "feed_label": "SIMULATED",
             "camera_id": packet.camera_id,
             "filename": safe_name,
+            "location": loc_label,
             "width": packet.width,
             "height": packet.height,
             "detector_ready": rt.detector.is_ready,
@@ -1247,6 +1342,7 @@ def create_app(
                 for d in detections
             ],
             "created_incidents": created_incidents,
+            "suppressed_duplicates": suppressed_count,
             "evidence_path": evidence_saved_path or str(annotated_file),
             "original_image_data_url": original_data_url,
             "annotated_image_path": str(annotated_file),
@@ -1256,6 +1352,52 @@ def create_app(
                 if rt.detector.is_ready
                 else "No trained YOLO weights loaded (YOLO_MODEL_PATH missing); 0 detections returned honestly without fabrication."
             ),
+        }
+
+    @app.post("/api/uploads/image/create-incident")
+    def create_incident_from_image_analysis(
+        analysis_id: str = Form(...),
+        location: str = Form(default=""),
+        operator: dict[str, object] = Depends(require_operator),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        """Create real DB incident(s) from a previously executed server-side image detection."""
+        with analysis_lock:
+            _prune_analysis_cache(image_analysis_cache)
+            entry = image_analysis_cache.get(analysis_id.strip())
+        if entry is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Image detection session expired or not found. Please re-run detection first.",
+            )
+        packet: FramePacket = entry["packet"]
+        detections = entry["detections"]
+        loc_label = location.strip() or entry["location"] or "Uploaded Test Image"
+        if rt.camera_manager.get_camera(packet.camera_id) is None:
+            rt.camera_manager.register_camera(
+                camera_id=packet.camera_id,
+                name="Simulated Image Tester",
+                source=entry["original_file"],
+                source_type=SourceType.SIMULATED,
+                location=loc_label,
+                is_active=False,
+            )
+        inc_results = rt.incident_service.record_detections(packet, loc_label, detections)
+        created = [r.incident for r in inc_results if r.created]
+        suppressed = sum(1 for r in inc_results if not r.created)
+        _audit(
+            rt,
+            operator,
+            "create_incident_from_image",
+            "incident",
+            packet.camera_id,
+            {"analysis_id": analysis_id, "created": len(created), "suppressed": suppressed},
+        )
+        return {
+            "analysis_id": analysis_id,
+            "created_incidents": created,
+            "suppressed_duplicates": suppressed,
+            "total_existing_or_suppressed": len(inc_results) - len(created),
         }
 
     @app.post("/api/uploads/video/process")
@@ -1411,15 +1553,121 @@ def create_app(
             ],
         }
 
+        video_analysis_id = f"vid-{uuid.uuid4().hex[:12]}"
+        if summary.episodes:
+            with analysis_lock:
+                _prune_analysis_cache(video_analysis_cache)
+                video_analysis_cache[video_analysis_id] = {
+                    "mono_ts": time.monotonic(),
+                    "camera_id": camera_id.strip(),
+                    "location": location.strip(),
+                    "src_video": str(src_video),
+                    "episodes": list(summary.episodes[:5]),
+                }
+
         _audit(rt, operator, "video_inference_process", "upload_video", camera_id.strip(), {"frames": summary_dict["frames_processed"]})
         return {
+            "analysis_id": video_analysis_id if summary.episodes else None,
             "is_simulated": True,
             "feed_label": "SIMULATED CCTV",
-            "detector_ready": True,
+            "detector_ready": rt.detector.is_ready,
             "detector_model": rt.detector.model_name,
             "processed_video_url": f"/api/uploads/processed/{processed_path.name}" if processed_path and processed_path.is_file() else None,
             **summary_dict,
         }
+
+    @app.post("/api/uploads/video/create-incident")
+    def create_incident_from_video_analysis(
+        analysis_id: str = Form(...),
+        location: str = Form(default=""),
+        operator: dict[str, object] = Depends(require_operator),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        """Create real DB incident(s) from previously extracted server-side video episodes."""
+        with analysis_lock:
+            _prune_analysis_cache(video_analysis_cache)
+            entry = video_analysis_cache.get(analysis_id.strip())
+        if entry is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Video detection session expired or not found. Please re-process the video first.",
+            )
+        cam_id = entry["camera_id"]
+        loc_label = location.strip() or entry["location"] or "Uploaded Simulated CCTV Video"
+        if rt.camera_manager.get_camera(cam_id) is None:
+            rt.camera_manager.register_camera(
+                camera_id=cam_id,
+                name=f"Simulated Video ({cam_id})",
+                source=entry["src_video"],
+                source_type=SourceType.SIMULATED,
+                location=loc_label,
+                is_active=False,
+            )
+        created: list[dict[str, Any]] = []
+        suppressed = 0
+        for ep in entry["episodes"]:
+            if not ep.detections:
+                continue
+            pkt_ev = FramePacket(
+                camera_id=cam_id,
+                frame=ep.frame,
+                captured_at=ep.captured_at,
+                source_type=SourceType.SIMULATED,
+                is_simulated=True,
+                width=ep.frame.shape[1],
+                height=ep.frame.shape[0],
+                frame_index=ep.frame_index,
+            )
+            inc_res = rt.incident_service.record_detections(pkt_ev, loc_label, ep.detections)
+            created.extend([r.incident for r in inc_res if r.created])
+            suppressed += sum(1 for r in inc_res if not r.created)
+        _audit(
+            rt,
+            operator,
+            "create_incident_from_video",
+            "incident",
+            cam_id,
+            {"analysis_id": analysis_id, "created": len(created), "suppressed": suppressed},
+        )
+        return {
+            "analysis_id": analysis_id,
+            "incidents_created": created,
+            "suppressed_duplicates": suppressed,
+        }
+
+    @app.get("/api/demo/samples")
+    def list_demo_samples(
+        _user: dict[str, object] = Depends(require_viewer),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> dict[str, Any]:
+        """List genuine on-disk demo images and videos available for live YOLO inference."""
+        raw_samples = _collect_demo_samples(rt)
+        return {
+            "is_simulated": True,
+            "samples": [
+                {
+                    "id": s["id"],
+                    "kind": s["kind"],
+                    "filename": s["filename"],
+                    "label": s["label"],
+                    "size_kb": s["size_kb"],
+                    "url": f"/api/demo/samples/file?sample_id={quote(s['id'], safe='')}",
+                }
+                for s in raw_samples
+            ],
+        }
+
+    @app.get("/api/demo/samples/file")
+    def get_demo_sample_file(
+        sample_id: str = Query(...),
+        _user: dict[str, object] = Depends(require_viewer),
+        rt: AppRuntime = Depends(get_runtime),
+    ) -> Response:
+        """Serve an allowlisted on-disk demo sample file safely (prevents path traversal)."""
+        match = next((s for s in _collect_demo_samples(rt) if s["id"] == sample_id), None)
+        if match is None:
+            raise HTTPException(status_code=404, detail="Demo sample file not found.")
+        return FileResponse(str(match["path"]), filename=match["filename"])
 
     @app.get("/api/uploads/processed/{filename}")
     def get_processed_video(
