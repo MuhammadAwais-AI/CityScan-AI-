@@ -228,6 +228,105 @@ class CameraManager:
 
         return safe_data
 
+    def update_camera(
+        self,
+        camera_id: str,
+        *,
+        name: str | None = None,
+        source: str | None = None,
+        location: str | None = None,
+        source_type: SourceType | str | None = None,
+        camera_group: str | None = None,
+        latitude: float | None = None,
+        longitude: float | None = None,
+        update_coordinates: bool = False,
+        is_active: bool | None = None,
+        frame_width: int | None = None,
+        frame_height: int | None = None,
+        target_fps: float | None = None,
+        sampling_interval_seconds: float | None = None,
+        ingestion_backend: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Update an existing camera while preserving its raw RTSP URL if source is omitted."""
+        camera_id = validate_camera_id(camera_id)
+        with session_scope(self._session_factory) as session:
+            camera = session.get(Camera, camera_id)
+            if camera is None:
+                return None
+
+            raw_source = source.strip() if source is not None and source.strip() else camera.rtsp_url
+            resolved_type = (
+                normalize_source_type(source_type, raw_source)
+                if source_type is not None
+                else (
+                    infer_source_type(raw_source)
+                    if source is not None and source.strip()
+                    else SourceType(camera.source_type)
+                )
+            )
+            if ingestion_backend is not None:
+                resolved_backend = (
+                    ingestion_backend.value
+                    if isinstance(ingestion_backend, IngestionBackend)
+                    else IngestionBackend(str(ingestion_backend).strip().lower()).value
+                )
+                camera.ingestion_backend = resolved_backend
+
+            if name is not None and name.strip():
+                camera.name = name.strip()
+            camera.rtsp_url = raw_source
+            camera.source_type = resolved_type.value
+            camera.is_simulated = resolved_type == SourceType.SIMULATED
+            if location is not None and location.strip():
+                camera.location = location.strip()
+            if camera_group is not None:
+                camera.camera_group = camera_group.strip() or "default"
+            if update_coordinates:
+                camera.latitude = latitude
+                camera.longitude = longitude
+            elif latitude is not None or longitude is not None:
+                if latitude is not None:
+                    camera.latitude = latitude
+                if longitude is not None:
+                    camera.longitude = longitude
+            if is_active is not None:
+                camera.is_active = bool(is_active)
+            if frame_width is not None:
+                camera.frame_width = int(frame_width)
+            if frame_height is not None:
+                camera.frame_height = int(frame_height)
+            if target_fps is not None:
+                camera.target_fps = float(target_fps)
+            if sampling_interval_seconds is not None:
+                camera.sampling_interval_seconds = float(sampling_interval_seconds)
+
+            session.flush()
+            safe_data = camera.to_safe_dict()
+            spec = self._build_spec(
+                camera_id=camera.id,
+                name=camera.name,
+                source=camera.rtsp_url,
+                location=camera.location,
+                source_type=SourceType(camera.source_type),
+                camera_group=camera.camera_group,
+                latitude=camera.latitude,
+                longitude=camera.longitude,
+                is_active=camera.is_active,
+                frame_width=camera.frame_width,
+                frame_height=camera.frame_height,
+                target_fps=camera.target_fps,
+                sampling_interval_seconds=camera.sampling_interval_seconds,
+                ingestion_backend=camera.ingestion_backend,
+            )
+
+        with self._lock:
+            existing = self._streams.pop(camera_id, None)
+            if existing is not None:
+                existing.disconnect()
+            if spec.is_active:
+                self._streams[camera_id] = self._build_stream(spec)
+        return safe_data
+
     def bulk_register_cameras(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Register or update many cameras cleanly for large multi-camera deployments."""
         registered: list[dict[str, Any]] = []
@@ -255,6 +354,7 @@ class CameraManager:
     def remove_camera(self, camera_id: str) -> bool:
         """Disconnect and remove a camera from memory and SQLite."""
         with self._lock:
+            self._annotated_previews.pop(camera_id, None)
             stream = self._streams.pop(camera_id, None)
             if stream is not None:
                 stream.disconnect()
