@@ -108,7 +108,6 @@ CityScan AI/
 │   ├── index.html                 # Responsive command-center dashboard
 │   ├── styles.css                 # Dark smart-city UI theme
 │   └── app.js                     # Auth, live previews, map, gallery, 24h verification UI
-├── models/                        # Place trained YOLO weights here (e.g. garbage_detector.pt)
 ├── scripts/
 │   ├── backup_db.py             # SQLite online backup & PostgreSQL pg_dump helper
 │   ├── benchmark_multistream.py # Progressive 1–100 stream pipeline & CPU YOLO benchmark tool
@@ -183,8 +182,8 @@ CityScan AI integrates **Ultralytics YOLO** (`app/cv_engine/detector.py`) with c
 | `smoke`, `visible_smoke` | `visible_smoke` | `high` |
 | `dust`, `dust_cloud`, `visible_dust`, `visible_dust_cloud` | `visible_dust_cloud` | `medium` |
 
-1. Train or obtain a YOLO `.pt` model for your target urban cleanliness / road-damage classes.
-2. Save the weights file at `./models/garbage_detector.pt` (or set `YOLO_MODEL_PATH` in `.env`).
+1. CityScan AI ships with the trained custom YOLO model at `./models/cityscan_detector.pt` (`18.26 MB`, classes: `pothole`, `garbage`).
+2. To use different weights, place your `.pt` file under `./models/` and set `YOLO_MODEL_PATH` in `.env`.
 3. Optionally customize `YOLO_CLASS_MAPPING_JSON` and `YOLO_CATEGORY_THRESHOLDS_JSON` in `.env`.
 4. **Without a weights file**, the system continues streaming and monitoring safely with `detector_ready=false` and produces zero fake detections.
 
@@ -322,7 +321,7 @@ See [DEPLOYMENT.md](DEPLOYMENT.md) and `configs/prod.env.example`:
 
 ```bash
 cp configs/prod.env.example .env
-# Edit .env secrets and place trained weights at ./models/garbage_detector.pt
+# Edit .env secrets (models/cityscan_detector.pt is already included; set YOLO_MODEL_PATH to override)
 docker compose up -d --build
 ```
 
@@ -358,7 +357,7 @@ Test modules:
 
 ## Roadmap
 
-- Train and benchmark custom YOLO11/YOLOv8 urban cleanliness + road damage weights (`garbage_detector.pt`).
+- Expand and benchmark custom YOLO11/YOLOv8 weights beyond the included `models/cityscan_detector.pt` (`pothole`, `garbage`) to cover additional urban cleanliness classes.
 - Hardware benchmark with 25–100 live RTSP CCTV feeds through MediaMTX + NVIDIA TensorRT/CUDA GPU worker nodes.
 - Geographic ward heatmaps and webhook / Slack / WhatsApp authority alert channels.
 
