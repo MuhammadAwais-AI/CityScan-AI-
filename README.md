@@ -395,3 +395,35 @@ CityScan AI integrates a reusable `CityScanDetector` (`app/detection/cityscan_de
 - **Model Load Time:** `0.3171–0.3565 s` (RSS: `245.5 MB` → `291.1 MB`)
 - **Image Inference (warm, 640×480):** `62.18–73.33 ms` avg (`56.79–102.86 ms`; detected `1` pothole + `2` garbage on `SIM_IMAGE_TEST_1797665340.jpg`, `0` on blank image)
 - **Video Processing (`data/test_videos/city_test_1.mp4`, 8 sampled frames, stride=5):** `15.06–15.53 FPS`, avg `57.59–58.20 ms`, P95 `58.39–59.14 ms`, peak RSS `388.2 MB`
+
+---
+
+## Screenshots / Project Demo
+
+### Dashboard Overview
+![Dashboard Overview](docs/screenshots/dashboard-overview.jpeg)
+*Main CityScan AI Command Center showing live metrics, active camera status, and recent detections.*
+
+### Pothole Detection
+![Pothole Detection](docs/screenshots/pothole-detection.jpeg)
+*Custom YOLO model detecting road potholes with bounding boxes and confidence scores.*
+
+### Incident Map
+![Incident Map](docs/screenshots/incident-map.jpeg)
+*Interactive geographic incident map displaying reported urban cleanliness and road damage locations.*
+
+### 24-Hour Verification
+![24-Hour Verification](docs/screenshots/24hr-verification.jpeg)
+*Persistent 24-hour before-and-after verification workflow confirming whether reported issues are resolved.*
+
+### Alerts & Configuration
+![Alerts and Configuration](docs/screenshots/alerts-configuration.jpeg)
+*Authority alert settings, SMTP/simulated notification controls, and detection threshold configuration.*
+
+### System Health
+![System Health](docs/screenshots/system-health.jpeg)
+*Real-time system health telemetry, detector status, and pipeline performance metrics.*
+
+### Users & Admin
+![Users and Admin](docs/screenshots/users-admin.jpeg)
+*Role-based access control (RBAC) and user administration panel (`admin`, `operator`, `viewer`).*
