@@ -299,7 +299,7 @@ Once running (`scripts/run_server.py`), sign in at `http://127.0.0.1:8000` to ac
 - **Camera Management:** Register RTSP/webcam/simulated streams, upload demo videos, trigger reconnects.
 - **System Health:** Host CPU/RAM, PostgreSQL/SQLite latency, Redis queue depth & DLQ, MinIO/local storage status, AI model health (`GET /api/detector/health`), scale profiles, and RBAC audit logs.
 
-*(Add deployment screenshots under `docs/screenshots/` after capturing live evidence in your environment.)*
+*(Added deployment screenshots under `docs/screenshots)*
 
 ---
 
